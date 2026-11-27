@@ -92,11 +92,18 @@ function rows(list) {
 function renderCard(id, title, res) {
   const el = $(id);
   if (res.error) {
-    el.innerHTML = `<h2>${title}${chip(null)}</h2><div class="err">資料暫時無法取得</div><div class="note">${esc(res.error)}</div>`;
+    el.className = 'card cna';
+    el.innerHTML = `<h2>${title}${chip(null)}</h2><div class="viz nodata"><span class="nd-icon">⁇</span><b>資料暫時無法取得</b></div><div class="note">${esc(res.error)}</div>`;
     return;
   }
-  el.innerHTML = `<h2>${title}${chip(res.level)}</h2>${res.html}` +
+  el.className = 'card c' + res.level;
+  el.innerHTML = `<h2>${title}${chip(res.level)}</h2>${res.viz || ''}<details class="more"><summary>詳細數據與資料時間</summary>${res.html}</details>` +
     (res.reasons.length ? `<div class="reason">${res.reasons.map(esc).join('<br>')}</div>` : '');
+}
+const WAVE_SVG = '<svg class="wave" viewBox="0 0 400 20" preserveAspectRatio="none" aria-hidden="true"><path d="M0 10 Q25 0 50 10 T100 10 T150 10 T200 10 T250 10 T300 10 T350 10 T400 10 V20 H0Z"/></svg>';
+function trendText(diff) {
+  if (Math.abs(diff) < 0.05) return '<span class="tr flat">➡︎ 持平</span>';
+  return diff > 0 ? `<span class="tr up">⬆︎ 上升 ${diff.toFixed(2)} m</span>` : `<span class="tr down">⬇︎ 下降 ${(-diff).toFixed(2)} m</span>`;
 }
 function nearest(stations) {
   let best = null;
@@ -142,7 +149,19 @@ async function loadWater() {
   if (S.warnAboveFull && full !== null && lvl >= full) { level = Math.max(level, 1); reasons.push('水位已達滿水位，留意溢洪放水'); }
   if (stopLow === null && warnLow === null) reasons.push('（水位門檻待你設定，目前只看滿水位）');
 
-  return { level, reasons, html: rows(list) + timeLine('水位資料時間', parseTime(cur.observationtime)) + (d ? timeLine('滿水位／呆水位資料日期', parseTime(d.datetime), 4 * 24 * 60) : '<div class="note">每日營運資料暫時無法取得，未顯示滿水位</div>') };
+  let viz = `<div class="viz big-num"><b>${lvl.toFixed(2)}</b><span>公尺</span></div>`;
+  if (full !== null && dead !== null && full > dead) {
+    const pct = Math.max(0, Math.min(100, (lvl - dead) / (full - dead) * 100));
+    viz = `<div class="viz gauge">
+      <div class="tank"><div class="fill" style="height:${pct.toFixed(1)}%">${WAVE_SVG}</div>
+        <span class="mark full">滿水位 ${full.toFixed(1)}</span><span class="mark dead">呆水位 ${dead.toFixed(1)}</span></div>
+      <div class="gnum"><b>${lvl.toFixed(2)}</b> 公尺
+        <div class="note">在呆水位與滿水位之間的 ${pct.toFixed(0)}% 高度</div>
+        ${prev ? `<div class="trend">${trendText(lvl - num(prev.waterlevel))}</div>` : ''}
+        <div class="note">水深推估：${be !== null ? (lvl - be).toFixed(2) + ' 公尺' : '待確認'}</div></div></div>`;
+  }
+  const short = lvl.toFixed(1) + ' m';
+  return { level, reasons, viz, short, time: parseTime(cur.observationtime), html: rows(list) + timeLine('水位資料時間', parseTime(cur.observationtime)) + (d ? timeLine('滿水位／呆水位資料日期', parseTime(d.datetime), 4 * 24 * 60) : '<div class="note">每日營運資料暫時無法取得，未顯示滿水位</div>') };
 }
 
 /* ---------- 2. 即時天氣（氣象署自動氣象站＋雨量站） ---------- */
@@ -172,6 +191,7 @@ async function loadWeather() {
   if (gust !== null && gust >= num(S.gustStop)) { level = 2; reasons.push(`陣風 ${gust} m/s ≥ 暫停門檻 ${S.gustStop}`); }
   if (wind === null) { level = Math.max(level, 1); reasons.push('風速缺測，請現場目視判斷'); }
   let html = rows(list) + timeLine('天氣觀測時間', parseTime(n1.st.ObsTime?.DateTime));
+  let r1v = null;
 
   if (rain._err) {
     html += `<div class="err">雨量資料暫時無法取得</div><div class="note">${esc(rain._err)}</div>`;
@@ -189,11 +209,24 @@ async function loadWeather() {
         ['3 小時雨量', r3 !== null ? r3 + ' 毫米' : '缺測'],
         ['24 小時雨量', r24 !== null ? r24 + ' 毫米' : '缺測'],
       ]) + timeLine('雨量觀測時間', parseTime(n2.st.ObsTime?.DateTime));
+      r1v = r1;
       if (r1 !== null && r1 >= num(S.rain1hStop)) { level = 2; reasons.push(`1 小時雨量 ${r1} 毫米 ≥ 暫停門檻 ${S.rain1hStop}`); }
       else if (r1 !== null && r1 >= num(S.rain1hWarn)) { level = Math.max(level, 1); reasons.push(`1 小時雨量 ${r1} 毫米 ≥ 注意門檻 ${S.rain1hWarn}`); }
     }
   }
-  return { level, reasons, html };
+  const windLv = wind === null ? 'na' : wind >= num(S.windStop) || (gust !== null && gust >= num(S.gustStop)) ? 2 : wind >= num(S.windWarn) ? 1 : 0;
+  const rainLv = r1v === null ? 'na' : r1v >= num(S.rain1hStop) ? 2 : r1v >= num(S.rain1hWarn) ? 1 : 0;
+  // 風線速度跟著風速變快；雨滴數量跟著 1 小時雨量變多
+  const windDur = wind === null || wind < 0.5 ? 0 : Math.max(0.35, 2.6 - wind * 0.25);
+  const streaks = windDur ? [0, 1, 2, 3].map(i => `<i style="top:${18 + i * 18}%;animation-duration:${windDur.toFixed(2)}s;animation-delay:-${(i * windDur / 4).toFixed(2)}s"></i>`).join('') : '<em>無風</em>';
+  const nDrops = r1v === null || r1v <= 0 ? 0 : Math.min(14, 3 + Math.ceil(r1v / 3));
+  const drops = nDrops ? Array.from({ length: nDrops }, (_, i) => `<i style="left:${(i * 73) % 92 + 4}%;animation-delay:-${((i * 0.37) % 1).toFixed(2)}s;animation-duration:${(0.9 - Math.min(r1v, 40) / 80).toFixed(2)}s"></i>`).join('') : '<em>無雨</em>';
+  const viz = `<div class="viz duo">
+    <div class="pane wind l${windLv}"><div class="anim">${streaks}</div><div class="pv"><b>${wind ?? '—'}</b> m/s</div><div class="pl">風速${gust !== null ? `・陣風 ${gust}` : ''}</div></div>
+    <div class="pane rain l${rainLv}"><div class="anim">${drops}</div><div class="pv"><b>${r1v ?? '—'}</b> 毫米</div><div class="pl">近 1 小時雨量</div></div></div>
+    <div class="note center">${w.Weather && w.Weather !== '-99' ? esc(w.Weather) + '・' : ''}${temp !== null ? temp + '°C・' : ''}${esc(n1.st.StationName)}站</div>`;
+  const short = `風${wind ?? '—'}・雨${r1v ?? '—'}`;
+  return { level, reasons, html, viz, short, time: parseTime(n1.st.ObsTime?.DateTime) };
 }
 
 /* ---------- 3. 附近雷擊（氣象署閃電資料 O-A0039-001，KMZ） ---------- */
@@ -232,7 +265,7 @@ async function loadLightning() {
       if (txt) when = parseTime(`${txt[1]}-${txt[2].padStart(2,'0')}-${txt[3].padStart(2,'0')}T${txt[4].padStart(2,'0')}:${txt[5]}:${txt[6] || '00'}`);
     }
     if (when && (!latestStrike || when > latestStrike)) latestStrike = when;
-    strikes.push({ km: haversineKm(S.lat, S.lon, lat, lon), when });
+    strikes.push({ km: haversineKm(S.lat, S.lon, lat, lon), when, dx: (lon - S.lon) * 101.8, dy: (lat - S.lat) * 111.2 });
   }
   // 檔案標題寫著資料涵蓋時段，例如「中央氣象署閃電資料: 2026-11-27 20:00 ~ 2026-11-27 21:00」（臺灣時間）
   const docName = doc.querySelector('Document > name')?.textContent || '';
@@ -254,8 +287,23 @@ async function loadLightning() {
     [`${S.lightWarnKm} 公里內`, inWarn + ' 次'],
     ['最近一次距離', near ? near.km.toFixed(1) + ' 公里' + (near.when ? '（' + fmtTime(near.when) + '）' : '') : '無'],
   ];
-  if (!S.locConfirmed) reasons.push('園區位置尚未校正（目前用約略的明德水庫位置）');
-  return { level, reasons, html: rows(list) + (rangeEnd ? timeLine('閃電資料涵蓋到', rangeEnd) + `<div class="time">檔案時段：${fmtTime(rangeStart)} ～ ${fmtTime(rangeEnd)}</div>` : '<div class="time">閃電資料時段：時間不明</div>') + (latestStrike ? timeLine('最新一筆閃電', latestStrike) : '') + (strikes.length === 0 ? '<div class="note">檔案中沒有閃電紀錄＝目前全臺未偵測到閃電</div>' : '') };
+  if (!S.locConfirmed) reasons.push('（園區位置尚未校正，目前用約略的明德水庫位置）');
+  // 雷達圖：中心是園區，內圈＝暫停距離，外圈＝注意距離，畫出 30 分鐘內外圈 1.5 倍範圍內的閃電
+  const R = num(S.lightWarnKm) * 1.5, sc = 46 / R;
+  const dots = recent.filter(s => s.km <= R).slice(0, 200).map((s, i) =>
+    `<circle class="strike" cx="${(50 + s.dx * sc).toFixed(1)}" cy="${(50 - s.dy * sc).toFixed(1)}" r="2.4" style="animation-delay:-${(i * 0.23 % 1.2).toFixed(2)}s"/>`).join('');
+  const viz = `<div class="viz radar-wrap">
+    <svg class="radar" viewBox="0 0 100 100" aria-hidden="true">
+      <circle class="rg" cx="50" cy="50" r="46"/>
+      <circle class="rw" cx="50" cy="50" r="${(num(S.lightWarnKm) * sc).toFixed(1)}"/>
+      <circle class="rs" cx="50" cy="50" r="${(num(S.lightStopKm) * sc).toFixed(1)}"/>
+      <g class="sweep"><path d="M50 50 L50 4 A46 46 0 0 1 82.5 17.5 Z"/></g>
+      ${dots}<circle class="home" cx="50" cy="50" r="2.6"/>
+    </svg>
+    <div class="rtext">${inStop ? `<b class="t2">⚡ ${S.lightStopKm} 公里內有閃電</b><div>立即上岸！</div>` : inWarn ? `<b class="t1">⚡ ${S.lightWarnKm} 公里內有閃電</b><div>最近 ${near.km.toFixed(1)} 公里</div>` : `<b class="t0">附近沒有閃電</b><div>${near ? '最近一次 ' + near.km.toFixed(0) + ' 公里外' : '全臺 30 分鐘內 0 次'}</div>`}
+      <div class="note">紅圈 ${S.lightStopKm} 公里・黃圈 ${S.lightWarnKm} 公里</div></div></div>`;
+  const short = inWarn ? `${near.km.toFixed(0)} km 有雷` : '無閃電';
+  return { level, reasons, viz, short, time: rangeEnd, html: rows(list) + (rangeEnd ? timeLine('閃電資料涵蓋到', rangeEnd) + `<div class="time">檔案時段：${fmtTime(rangeStart)} ～ ${fmtTime(rangeEnd)}</div>` : '<div class="time">閃電資料時段：時間不明</div>') + (latestStrike ? timeLine('最新一筆閃電', latestStrike) : '') + (strikes.length === 0 ? '<div class="note">檔案中沒有閃電紀錄＝目前全臺未偵測到閃電</div>' : '') };
 }
 
 /* ---------- 4. 豪大雨等天氣特報（氣象署 W-C0033-001） ---------- */
@@ -269,7 +317,7 @@ async function loadWarnings() {
   const hz = loc.hazardConditions?.hazards || [];
   let level = 0; const reasons = []; let html = '';
   if (!hz.length) html = '<div class="rows"><div class="row"><span class="k">苗栗縣</span><span class="v">目前沒有天氣特報</span></div></div>';
-  let latest = null;
+  let latest = null; const items = [];
   for (const h of hz) {
     const ph = h.info?.phenomena || '', sig = h.info?.significance || '';
     const st = parseTime(h.validTime?.startTime), et = parseTime(h.validTime?.endTime);
@@ -279,9 +327,15 @@ async function loadWarnings() {
     level = Math.max(level, lv);
     reasons.push(`${ph}${sig}：${lv === 2 ? '建議暫停' : '注意'}`);
     const future = st && st > Date.now();
+    items.push({ ph: ph + sig, lv, future, st });
     html += `<div class="hazard ${lv === 2 ? '' : 'minor'}"><b>${esc(ph + sig)}${future ? '（尚未生效）' : ''}</b><div class="note">有效時間 ${fmtTime(st)} ～ ${fmtTime(et)}${future ? '，' + ago(st) + '開始' : ''}</div></div>`;
   }
-  return { level, reasons, html: html + (latest ? timeLine('特報生效時間', latest, Infinity) + `<div class="time">查詢時間：${fmtTime(new Date())}</div>` : `<div class="time">查詢時間：${fmtTime(new Date())}（氣象署此資料無獨立發布時間時，以查詢時間為準）</div>`) };
+  const viz = !items.length
+    ? `<div class="viz siren-wrap s0"><span class="shield">✓</span><div><b>苗栗縣目前沒有天氣特報</b></div></div>`
+    : `<div class="viz siren-wrap s${Math.max(...items.map(x => x.future ? 1 : x.lv))}"><span class="siren">!</span><div>${items.map(x =>
+        `<div class="hz-line"><b>${esc(x.ph)}</b>${x.future ? `<span class="soon">${ago(x.st)}生效</span>` : '<span class="now">生效中</span>'}</div>`).join('')}</div></div>`;
+  const short = items.length ? items.map(x => x.ph.replace('特報', '')).join('、') : '無特報';
+  return { level, reasons, viz, short, html: html + (latest ? timeLine('特報生效時間', latest, Infinity) + `<div class="time">查詢時間：${fmtTime(new Date())}</div>` : `<div class="time">查詢時間：${fmtTime(new Date())}（氣象署此資料無獨立發布時間時，以查詢時間為準）</div>`) };
 }
 
 /* ---------- 綜合燈號＋通知 ---------- */
@@ -297,14 +351,17 @@ async function refresh() {
     let res;
     try { res = await fn(); } catch (e) { res = { error: e.message || String(e) }; }
     renderCard(id, title, res);
-    return { title, ...res };
+    return { id, title, ...res };
   }));
+  $('tiles').innerHTML = results.map(r => `<a class="tile ${r.error ? 'lvna' : LEVEL_CLASS[r.level]}" href="#${r.id}">
+    <span class="ti">${r.title.split(' ')[0]}</span><span class="tn">${esc(r.title.replace(/^\S+\s/, '').replace('明德水庫', '').replace('／天氣特報', ''))}</span>
+    <span class="tv">${r.error ? '無資料' : esc(r.short || LEVEL_TEXT[r.level])}</span><span class="dot"></span></a>`).join('');
 
   const ok = results.filter(r => !r.error);
   const missing = results.filter(r => r.error).map(r => r.title.replace(/^\S+\s/, ''));
   const el = $('overall');
   if (!ok.length) {
-    el.className = 'overall lvna'; $('overallText').textContent = '資料暫時無法取得';
+    el.className = 'overall lvna'; $('overallText').textContent = '資料暫時無法取得'; $('beaconIcon').textContent = '?'; $('overallSub').textContent = '請以現場判斷為準';
     $('overallWhy').textContent = '所有資料都抓不到，請以現場判斷為準';
   } else {
     const worst = Math.max(...ok.map(r => r.level));
@@ -312,6 +369,8 @@ async function refresh() {
     const unsure = missing.length && worst === 0;
     el.className = 'overall ' + (unsure ? 'lvna' : LEVEL_CLASS[worst]);
     $('overallText').textContent = unsure ? '資料不完整' : LEVEL_TEXT[worst];
+    $('beaconIcon').textContent = unsure ? '?' : ['✓', '!', '✕'][worst];
+    $('overallSub').textContent = unsure ? '請自行確認缺少的項目' : ['狀況良好，可以下水', '留意狀況，隨時準備收團', '立即上岸，暫停水上活動'][worst];
     const why = ok.filter(r => r.level === worst && worst > 0).flatMap(r => r.reasons.filter(x => !x.startsWith('（')));
     $('overallWhy').innerHTML = (why.length ? esc(why.join('；')) : worst === 0 ? '已取得的資料都在門檻內' : '') +
       (missing.length ? `<br>無法取得：${esc(missing.join('、'))}，請自行確認` : '');
