@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>海棠島帶團水情</title>
+<meta name="theme-color" content="#0b5f73">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="帶團水情">
+<style>
+:root{
+  --bg:#f3f6f7; --card:#ffffff; --ink:#14232b; --muted:#5b6b73; --line:#dbe3e6;
+  --go:#1c8a4a; --go-bg:#e3f5ea; --warn:#b26a00; --warn-bg:#fff2d9;
+  --stop:#c62828; --stop-bg:#fde6e6; --na:#6b7780; --na-bg:#eceff1; --brand:#0b5f73;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0f171b; --card:#18242a; --ink:#e8f0f2; --muted:#9aabb3; --line:#2a3a41;
+    --go:#4cd383; --go-bg:#12301f; --warn:#ffb84d; --warn-bg:#3a2a0e;
+    --stop:#ff6b6b; --stop-bg:#3d1616; --na:#9aa6ad; --na-bg:#243035; --brand:#5cc2d6; }
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",sans-serif;font-size:16px;line-height:1.5}
+main{max-width:560px;margin:0 auto;padding:12px 16px calc(32px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:env(safe-area-inset-top)}
+h1{font-size:18px;margin:8px 0;color:var(--brand)}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 12px;cursor:pointer}
+button.primary{background:var(--brand);color:#fff;border-color:var(--brand)}
+.overall{border-radius:16px;padding:16px;margin:8px 0 12px;text-align:center;border:2px solid transparent}
+.overall .big{font-size:34px;font-weight:800;letter-spacing:2px}
+.overall .why{font-size:14px;margin-top:4px}
+.lv0{background:var(--go-bg);color:var(--go);border-color:var(--go)}
+.lv1{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+.lv2{background:var(--stop-bg);color:var(--stop);border-color:var(--stop)}
+.lvna{background:var(--na-bg);color:var(--na);border-color:var(--na)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card h2{font-size:16px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.chip{font-size:13px;font-weight:700;border-radius:999px;padding:2px 10px;border:1px solid;white-space:nowrap}
+.rows{margin-top:8px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px dashed var(--line)}
+.row:last-child{border-bottom:0}
+.row .k{color:var(--muted)}
+.row .v{font-weight:600;text-align:right}
+.time{font-size:13px;color:var(--muted);margin-top:6px}
+.err{color:var(--stop);font-weight:700;margin-top:8px}
+.note{font-size:13px;color:var(--muted)}
+.reason{font-size:14px;margin-top:6px}
+details.settings{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+details.settings summary{font-weight:700;cursor:pointer}
+fieldset{border:1px solid var(--line);border-radius:10px;margin:12px 0;padding:8px 12px}
+legend{font-weight:700;font-size:14px;padding:0 4px}
+label{display:block;font-size:14px;margin:8px 0}
+label small{display:block;color:var(--muted)}
+input{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+input[type=checkbox]{width:auto}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.hazard{border-left:4px solid var(--stop);padding:4px 8px;margin-top:6px;background:var(--stop-bg)}
+.hazard.minor{border-color:var(--warn);background:var(--warn-bg)}
+a{color:var(--brand)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>海棠島帶團水情</h1>
+    <button id="refresh" class="primary">重新整理</button>
+  </header>
+  <div class="note" id="lastUpdate">尚未更新</div>
+
+  <section id="overall" class="overall lvna">
+    <div class="big" id="overallText">讀取中</div>
+    <div class="why" id="overallWhy"></div>
+  </section>
+
+  <section class="card" id="card-water"></section>
+  <section class="card" id="card-weather"></section>
+  <section class="card" id="card-lightning"></section>
+  <section class="card" id="card-warning"></section>
+
+  <details class="settings" id="settings">
+    <summary>設定（授權碼、位置、門檻）</summary>
+    <form id="settingsForm" autocomplete="off">
+      <fieldset>
+        <legend>中央氣象署授權碼</legend>
+        <label>授權碼（只存在這支手機）
+          <input type="password" name="cwaKey" placeholder="CWA-XXXXXXXX-…">
+          <small>到 <a href="https://opendata.cwa.gov.tw/user/authkey" target="_blank" rel="noopener">氣象資料開放平臺</a> 註冊會員後取得。沒有授權碼時，天氣、雷擊、特報會顯示「資料暫時無法取得」。</small>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>園區位置（算雷擊距離、找最近測站）</legend>
+        <label>緯度<input name="lat" inputmode="decimal"></label>
+        <label>經度<input name="lon" inputmode="decimal"></label>
+        <small class="note" id="locNote"></small>
+        <div class="btns"><button type="button" id="useGeo">用目前位置（在湖邊按）</button></div>
+      </fieldset>
+      <fieldset>
+        <legend>水位／水深</legend>
+        <label>活動水域湖底高程（公尺）
+          <input name="bottomElev" inputmode="decimal" placeholder="待確認，空白＝不推估水深">
+          <small>水深推估＝水庫水位 − 這個值。水利署沒有提供活動區的湖底高程，請用實測（例如滿水位時量到的水深回推）填入。</small>
+        </label>
+        <label>水位低於多少公尺顯示「注意」<input name="levelWarnLow" inputmode="decimal" placeholder="待確認，空白＝不判斷"></label>
+        <label>水位低於多少公尺顯示「暫停」<input name="levelStopLow" inputmode="decimal" placeholder="待確認，空白＝不判斷"></label>
+        <label><input type="checkbox" name="warnAboveFull"> 水位達到滿水位（水利署公布值）時顯示「注意」<small>滿水位時可能溢洪、放水，水流變化較大。</small></label>
+      </fieldset>
+      <fieldset>
+        <legend>風（公尺/秒）</legend>
+        <label>平均風速 ≥ 這個值顯示「注意」<input name="windWarn" inputmode="decimal"></label>
+        <label>平均風速 ≥ 這個值顯示「暫停」<input name="windStop" inputmode="decimal"></label>
+        <label>陣風 ≥ 這個值顯示「暫停」<input name="gustStop" inputmode="decimal"></label>
+        <small class="note">預設值是常見 SUP 教學參考（約 10 節≈5 m/s 新手要注意、15 節≈8 m/s 停止），不是官方標準，請依你的帶團經驗調整。</small>
+      </fieldset>
+      <fieldset>
+        <legend>雨（毫米）</legend>
+        <label>1 小時雨量 ≥ 這個值顯示「注意」<input name="rain1hWarn" inputmode="decimal"></label>
+        <label>1 小時雨量 ≥ 這個值顯示「暫停」<input name="rain1hStop" inputmode="decimal"></label>
+        <small class="note">預設依氣象署雨量分級：1 小時 ≥40 毫米達「大雨」等級。注意門檻預設 15 毫米為建議值，請自行確認。</small>
+      </fieldset>
+      <fieldset>
+        <legend>雷擊（公里，最近 30 分鐘內）</legend>
+        <label>距離 ≤ 這個值顯示「暫停」<input name="lightStopKm" inputmode="decimal"></label>
+        <label>距離 ≤ 這個值顯示「注意」<input name="lightWarnKm" inputmode="decimal"></label>
+        <small class="note">預設依國際常用的「30-30 法則」（閃電與雷聲間隔 30 秒內≈10 公里內就離水，最後一次雷聲後等 30 分鐘再下水）。</small>
+      </fieldset>
+      <fieldset>
+        <legend>通知</legend>
+        <label><input type="checkbox" name="notify"> APP 開著時，燈號變差就跳通知＋震動</label>
+        <small class="note">iPhone 要先「加入主畫面」再從主畫面開啟，才能允許通知。關掉 APP 就收不到。</small>
+      </fieldset>
+      <div class="btns">
+        <button type="submit" class="primary">儲存設定</button>
+        <button type="button" id="resetDefaults">恢復預設門檻</button>
+      </div>
+    </form>
+  </details>
+
+  <p class="note">資料來源：經濟部水利署水資源開放資料（水庫水情資料、水庫每日營運狀況）、中央氣象署氣象資料開放平臺（自動氣象站、雨量站、閃電、天氣特報）。燈號只是輔助，現場仍以帶團教練判斷為準。每 5 分鐘自動更新。</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
