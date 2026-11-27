@@ -51,6 +51,7 @@ function fmtTime(d) {
 function ago(d) {
   if (!d) return '';
   const m = Math.round((Date.now() - d) / 60000);
+  if (m < -1) { const f = -m; return f < 60 ? f + ' 分鐘後' : Math.floor(f / 60) + ' 小時 ' + (f % 60) + ' 分後'; }
   if (m < 1) return '剛剛';
   if (m < 60) return m + ' 分鐘前';
   return Math.floor(m / 60) + ' 小時 ' + (m % 60) + ' 分前';
@@ -233,7 +234,11 @@ async function loadLightning() {
     if (when && (!latestStrike || when > latestStrike)) latestStrike = when;
     strikes.push({ km: haversineKm(S.lat, S.lon, lat, lon), when });
   }
-  const fileDate = kmlFile.date instanceof Date && !isNaN(kmlFile.date) ? kmlFile.date : null;
+  // 檔案標題寫著資料涵蓋時段，例如「中央氣象署閃電資料: 2026-11-27 20:00 ~ 2026-11-27 21:00」（臺灣時間）
+  const docName = doc.querySelector('Document > name')?.textContent || '';
+  const range = docName.match(/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\s*~\s*(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+  const rangeStart = range ? parseTime(`${range[1]}T${range[2]}:00`) : null;
+  const rangeEnd = range ? parseTime(`${range[3]}T${range[4]}:00`) : null;
   const cutoff = Date.now() - 30 * 60000;
   const recent = strikes.filter(s => !s.when || s.when.getTime() >= cutoff); // 沒有時間的閃電一律當作最近，寧可保守
   const near = recent.reduce((m, s) => (m === null || s.km < m.km ? s : m), null);
@@ -250,7 +255,7 @@ async function loadLightning() {
     ['最近一次距離', near ? near.km.toFixed(1) + ' 公里' + (near.when ? '（' + fmtTime(near.when) + '）' : '') : '無'],
   ];
   if (!S.locConfirmed) reasons.push('園區位置尚未校正（目前用約略的明德水庫位置）');
-  return { level, reasons, html: rows(list) + timeLine('閃電資料最新一筆', latestStrike || fileDate) + (strikes.length === 0 ? '<div class="note">檔案中沒有閃電紀錄＝目前全臺未偵測到閃電</div>' : '') };
+  return { level, reasons, html: rows(list) + (rangeEnd ? timeLine('閃電資料涵蓋到', rangeEnd) + `<div class="time">檔案時段：${fmtTime(rangeStart)} ～ ${fmtTime(rangeEnd)}</div>` : '<div class="time">閃電資料時段：時間不明</div>') + (latestStrike ? timeLine('最新一筆閃電', latestStrike) : '') + (strikes.length === 0 ? '<div class="note">檔案中沒有閃電紀錄＝目前全臺未偵測到閃電</div>' : '') };
 }
 
 /* ---------- 4. 豪大雨等天氣特報（氣象署 W-C0033-001） ---------- */
@@ -273,7 +278,8 @@ async function loadWarnings() {
     const lv = /豪雨|颱風|雷/.test(ph) ? 2 : 1;
     level = Math.max(level, lv);
     reasons.push(`${ph}${sig}：${lv === 2 ? '建議暫停' : '注意'}`);
-    html += `<div class="hazard ${lv === 2 ? '' : 'minor'}"><b>${esc(ph + sig)}</b><div class="note">有效時間 ${fmtTime(st)} ～ ${fmtTime(et)}</div></div>`;
+    const future = st && st > Date.now();
+    html += `<div class="hazard ${lv === 2 ? '' : 'minor'}"><b>${esc(ph + sig)}${future ? '（尚未生效）' : ''}</b><div class="note">有效時間 ${fmtTime(st)} ～ ${fmtTime(et)}${future ? '，' + ago(st) + '開始' : ''}</div></div>`;
   }
   return { level, reasons, html: html + (latest ? timeLine('特報生效時間', latest, Infinity) + `<div class="time">查詢時間：${fmtTime(new Date())}</div>` : `<div class="time">查詢時間：${fmtTime(new Date())}（氣象署此資料無獨立發布時間時，以查詢時間為準）</div>`) };
 }
