@@ -4,7 +4,14 @@
  * 需要的指令碼屬性（專案設定 → 指令碼屬性）：
  *   APP_PASSCODE  通關密碼（必填）
  *   SHEET_ID      存訂單的試算表 ID（選填；沒填會用綁定的試算表，或自動建一個新的）
+ *   REMIND_EMAILS 收提醒信的信箱，多個用逗號隔開（選填；沒填就寄給部署者自己）
+ *
+ * 提醒信：前一天 20:00 寄隔天訂單總表；每筆訂單開始前 1 小時再寄一封。
+ * 第一次新增訂單時會自動排好每 10 分鐘檢查一次；也可以手動執行 setupReminders。
  */
+
+const SUMMARY_HOUR = 20;      // 前一天幾點寄總表
+const REMIND_BEFORE_MIN = 60; // 開始前幾分鐘提醒
 
 // 「項目」下拉選單的選項，要增減直接改這裡
 const ITEMS = ['SUP 體驗', 'SUP 夜划', '獨木舟', '包團', '其他'];
@@ -45,6 +52,7 @@ function addOrder(passcode, order) {
       .setNumberFormat('@')
       .setValues([[id, now_(), o.date, o.time, o.name, o.phone, o.people, o.item, o.amount, o.note, PENDING, '']]);
   });
+  try { ensureReminderTrigger_(); } catch (e) { console.warn('無法建立提醒排程：' + e.message); }
   return { id: id, orders: readPending_() };
 }
 
@@ -60,6 +68,103 @@ function setDone(passcode, id, done) {
       .setValues([[done ? DONE : PENDING, done ? now_() : '']]);
   });
   return readPending_();
+}
+
+/* ===== Email 提醒 ===== */
+
+/** 手動執行一次：建立每 10 分鐘檢查的排程 */
+function setupReminders() {
+  ensureReminderTrigger_();
+  return '提醒排程已建立，收件人：' + reminderEmails_().join(', ');
+}
+
+/** 手動執行：寄一封測試信，確認收得到 */
+function sendTestReminder() {
+  MailApp.sendEmail({
+    to: reminderEmails_().join(','),
+    subject: '【海棠島訂單】測試提醒信',
+    body: '收到這封信，表示訂單提醒設定成功。\n\n訂單網頁：' + appUrl_()
+  });
+}
+
+/** 排程每 10 分鐘呼叫 */
+function checkReminders() {
+  checkReminders_(new Date());
+}
+
+function checkReminders_(now) {
+  withLock_(() => {
+    const props = PropertiesService.getScriptProperties();
+    const orders = readPending_();
+    const to = reminderEmails_().join(',');
+    const today = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+    const hour = Number(Utilities.formatDate(now, TZ, 'H'));
+
+    // 1. 前一天晚上：隔天總表
+    if (hour >= SUMMARY_HOUR && props.getProperty('SUMMARY_SENT_DATE') !== today) {
+      const tomorrow = Utilities.formatDate(new Date(now.getTime() + 864e5), TZ, 'yyyy-MM-dd');
+      const list = orders.filter(o => o.date === tomorrow);
+      if (list.length) {
+        const people = list.reduce((s, o) => s + (Number(o.people) || 0), 0);
+        MailApp.sendEmail({
+          to: to,
+          subject: '【明天 ' + mdw_(tomorrow) + '】共 ' + list.length + ' 筆訂單' + (people ? '、' + people + ' 人' : ''),
+          body: '明天的訂單：\n\n' + list.map(orderText_).join('\n\n') + '\n\n訂單網頁：' + appUrl_()
+        });
+      }
+      props.setProperty('SUMMARY_SENT_DATE', today);
+    }
+
+    // 2. 開始前 1 小時
+    let sent = {};
+    try { sent = JSON.parse(props.getProperty('REMINDED_IDS') || '{}'); } catch (e) {}
+    const kept = {};
+    orders.forEach(o => {
+      if (sent[o.id]) { kept[o.id] = 1; return; }
+      if (!o.time) return;
+      const mins = (new Date(o.date + 'T' + o.time + ':00+08:00') - now) / 60000;
+      if (mins > 0 && mins <= REMIND_BEFORE_MIN) {
+        MailApp.sendEmail({
+          to: to,
+          subject: '【' + Math.round(mins) + ' 分鐘後】' + o.time + ' ' + o.name + ' ' + [o.item, o.people ? o.people + ' 人' : ''].filter(String).join(' '),
+          body: orderText_(o) + '\n\n訂單網頁：' + appUrl_()
+        });
+        kept[o.id] = 1;
+      }
+    });
+    props.setProperty('REMINDED_IDS', JSON.stringify(kept)); // 只留還沒完成的，避免越存越多
+  });
+}
+
+function ensureReminderTrigger_() {
+  const exists = ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'checkReminders');
+  if (!exists) ScriptApp.newTrigger('checkReminders').timeBased().everyMinutes(10).create();
+}
+
+function reminderEmails_() {
+  const raw = PropertiesService.getScriptProperties().getProperty('REMIND_EMAILS') || '';
+  const list = raw.split(/[,，;\s]+/).filter(s => /@/.test(s));
+  if (!list.length) list.push(Session.getEffectiveUser().getEmail());
+  return list;
+}
+
+function orderText_(o) {
+  return [
+    '■ ' + mdw_(o.date) + ' ' + (o.time || '（未填時間）') + '　' + o.name,
+    [o.item, o.people ? o.people + ' 人' : '', o.amount ? '$' + o.amount : ''].filter(String).join('・'),
+    o.phone ? '電話：' + o.phone : '',
+    o.note ? '備註：' + o.note : ''
+  ].filter(String).join('\n');
+}
+
+function mdw_(ymd) {
+  const p = ymd.split('-');
+  const d = new Date(Date.UTC(+p[0], p[1] - 1, +p[2]));
+  return (+p[1]) + '/' + (+p[2]) + '（' + '日一二三四五六'[d.getUTCDay()] + '）';
+}
+
+function appUrl_() {
+  try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; }
 }
 
 /* ===== 內部 ===== */
