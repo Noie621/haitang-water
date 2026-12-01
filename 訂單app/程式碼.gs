@@ -43,7 +43,12 @@ function listOrders(passcode) {
 
 function addOrder(passcode, order) {
   checkPasscode_(passcode);
-  const o = cleanOrder_(order);
+  const id = insertOrder_(cleanOrder_(order));
+  return { id: id, orders: readPending_() };
+}
+
+/** 寫入一筆已檢查過的訂單，回傳編號（網頁和 LINE 機器人共用） */
+function insertOrder_(o) {
   const id = Utilities.getUuid().slice(0, 8);
   withLock_(() => {
     const sh = getSheet_();
@@ -53,7 +58,7 @@ function addOrder(passcode, order) {
       .setValues([[id, now_(), o.date, o.time, o.name, o.phone, o.people, o.item, o.amount, o.note, PENDING, '']]);
   });
   try { ensureReminderTrigger_(); } catch (e) { console.warn('無法建立提醒排程：' + e.message); }
-  return { id: id, orders: readPending_() };
+  return id;
 }
 
 /** done = true 標記完成（從列表隱藏）；false 復原 */
