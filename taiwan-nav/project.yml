@@ -1,0 +1,32 @@
+# 用 XcodeGen 產生 Xcode 專案：在這個資料夾執行 `xcodegen`
+name: TaiwanNav
+options:
+  bundleIdPrefix: com.example.taiwannav
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  MapboxNavigation:
+    url: https://github.com/mapbox/mapbox-navigation-ios.git
+    from: 3.0.0
+targets:
+  TaiwanNav:
+    type: application
+    platform: iOS
+    sources: [TaiwanNav]
+    configFiles:
+      Debug: Secrets.xcconfig
+      Release: Secrets.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.taiwannav
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: TaiwanNav/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - package: MapboxNavigation
+        product: MapboxNavigationCore
+      - package: MapboxNavigation
+        product: MapboxNavigationUIKit
