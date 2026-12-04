@@ -21,7 +21,7 @@ var CONF_DEFAULT = [
   ['LINE下班提醒幾點', '19', '當天沒排班的人：到這個整點還沒打下班卡就用 LINE 提醒。留空就不提醒。有排班的人照班表時間提醒'],
   ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 回覆裡附的連結']
 ];
-var LEAVE_TYPES = ['特休', '事假', '病假', '公假', '其他'];
+var LEAVE_TYPES = ['特休', '補休', '事假', '病假', '公假', '其他'];
 var RE_DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 var RE_D = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -80,29 +80,55 @@ function parseShift_(c) {
   var f = function (x) { return ('0' + Math.floor(x / 60)).slice(-2) + ':' + ('0' + (x % 60)).slice(-2); };
   return { 'in': f(a), 'out': f(b), a: a, b: b };
 }
-// 兩種排法都看得懂：系統建的簡單表（第一欄姓名、第一列 1～31），或從公司 Excel「員工出勤記錄表」整張貼過來的
-// （有「日期」「星期」「姓名」列，格子畫 ◎上班 ○休假 △病假 ◇事假 ╳曠職）
+// 看得懂三種排法：
+// 1. 系統建的簡單表：第一欄姓名、第一列 1～31，格子填 9-18，空白是沒班
+// 2. 公司 Excel「員工出勤記錄表」：格子畫 ◎ 是上班，○△◇╳ 是沒班
+// 3. 排休表（公司每月實際用的）：空白是上班，○主管排休 V自己排休 △補休 ▲特休 ★其他 是休假
+//    有「排休」「上班人數」字樣，或整張只有休假符號時，就當作這一種
 function sched_(month) {
-  var sh = schedSheet_(month), res = { found: !!sh, map: {}, bad: [] };
+  var sh = schedSheet_(month), res = { found: !!sh, map: {}, bad: [], restMode: false };
   if (!sh) return res;
-  var v = sh.getDataRange().getValues(), hr = 0, nc = 0, i, j;
+  var v = sh.getDataRange().getValues(), i, j;
   var isDate = function (x) { return Object.prototype.toString.call(x) === '[object Date]'; };
   var dayOf = function (x) { var n = isDate(x) ? Number(tp_(x).slice(8, 10)) : Number(txt_(x)); return txt_(x) !== '' && n >= 1 && n <= 31 && n === Math.floor(n) ? n : 0; };
-  find: for (i = 0; i < Math.min(v.length, 10); i++) for (j = 0; j < v[i].length; j++) if (txt_(v[i][j]) === '姓名') { hr = i; nc = j; break find; }
+  var last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate();
+  // 找日期列（1～31 最多的那一列）
   var dr = 0, best = 0;
-  for (i = 0; i <= hr; i++) { var cnt = 0; for (j = nc + 1; j < v[i].length; j++) if (dayOf(v[i][j])) cnt++; if (cnt > best) { best = cnt; dr = i; } }
-  var def = parseShift_(String(conf_()['班表預設時間'] || '')) || parseShift_('9-18');
-  for (i = hr + 1; i < v.length; i++) {
-    var name = txt_(v[i][nc]);
+  for (i = 0; i < Math.min(v.length, 10); i++) { var cnt = 0; for (j = 0; j < v[i].length; j++) if (dayOf(v[i][j])) cnt++; if (cnt > best) { best = cnt; dr = i; } }
+  var cols = [];
+  for (j = 0; j < v[dr].length; j++) { var dd = dayOf(v[dr][j]); if (dd && dd <= last && (!cols.length || dd > cols[cols.length - 1].d)) cols.push({ c: j, d: dd }); }
+  if (!cols.length) { res.bad.push('找不到 1～31 日的日期列'); return res; }
+  // 找姓名欄：有「姓名」字樣就用那一欄，否則用日期左邊那一欄
+  var hr = dr, nc = cols[0].c - 1;
+  find: for (i = 0; i < Math.min(v.length, 10); i++) for (j = 0; j < cols[0].c; j++) if (txt_(v[i][j]) === '姓名') { hr = i; nc = j; break find; }
+  if (nc < 0) { res.bad.push('日期左邊沒有姓名欄'); return res; }
+  var emps = {};
+  rows_('員工').forEach(function (e) { if (e['姓名']) emps[e['姓名']] = true; });
+  var rows = [], all = '', hasWork = false, hasRest = false;
+  for (i = 0; i < v.length; i++) all += v[i].map(txt_).join(' ') + '\n';
+  for (i = Math.max(hr, dr) + 1; i < v.length; i++) {
+    var name = txt_(v[i][nc]).replace(/\s/g, '');
     if (!name) continue;
-    for (j = nc + 1; j < v[dr].length; j++) {
-      var day = dayOf(v[dr][j]), raw = v[i][j], c = txt_(raw);
-      if (!day || c === '' || /^(休|休假|例|例假|病假|事假|曠職|x|X|-|／|\/|○|△|◇|╳)$/.test(c)) continue;
-      var s = isDate(raw) ? null : /^(◎|上班|班)$/.test(c) ? def : parseShift_(c);
-      if (!s) { res.bad.push(name + ' ' + day + ' 日'); continue; }
-      (res.map[name] = res.map[name] || {})[month + '-' + ('0' + day).slice(-2)] = s;
+    if (!emps[name]) {
+      if (name.length <= 6 && !/^(星期|上班人數|人數|合計|日期|備註|曠職|休假|病假|事假)$/.test(name)) res.bad.push(name + '（不在「員工」分頁，請確認名字一致）');
+      continue;
     }
+    rows.push({ name: name, cells: cols.map(function (k) { return { d: k.d, raw: v[i][k.c], c: txt_(v[i][k.c]) }; }) });
   }
+  rows.forEach(function (r) { r.cells.forEach(function (x) {
+    if (/^(◎|上班|班)$/.test(x.c) || (!isDate(x.raw) && parseShift_(x.c))) hasWork = true;
+    else if (x.c !== '') hasRest = true;
+  }); });
+  res.restMode = /排休|上班人數/.test(all) || (!hasWork && hasRest);
+  var def = parseShift_(String(conf_()['班表預設時間'] || '')) || parseShift_('9-18');
+  rows.forEach(function (r) { r.cells.forEach(function (x) {
+    var c = x.c, s = null;
+    if (/^(◎|上班|班)$/.test(c)) s = def;
+    else if (c !== '' && !isDate(x.raw) && parseShift_(c)) s = parseShift_(c);
+    else if (c === '') s = res.restMode ? def : null;
+    else if (!res.restMode && !/^(休|休假|例|例假|病假|事假|補休|特休|曠職|x|X|-|／|\/|○|△|◇|╳|▲|★|V|v)$/.test(c)) { res.bad.push(r.name + ' ' + x.d + ' 日'); return; }
+    if (s) (res.map[r.name] = res.map[r.name] || {})[month + '-' + ('0' + x.d).slice(-2)] = s;
+  }); });
   return res;
 }
 
@@ -299,7 +325,8 @@ function adminMonth_(q) {
   var sc = sched_(month);
   return {
     ok: true, month: month, today: today,
-    schedNote: !sc.found ? '找不到「班表 ' + month + '」分頁，這個月不會檢查缺勤，也不會照班表提醒' : sc.bad.length ? '班表有看不懂的格子（當作沒班）：' + sc.bad.join('、') : '',
+    schedNote: !sc.found ? '找不到「班表 ' + month + '」分頁，這個月不會檢查缺勤，也不會照班表提醒'
+      : (sc.restMode ? '班表讀成排休表（空白＝上班，○V△▲★＝休）。' : '班表讀成上班表（有填時間或 ◎＝上班）。') + (sc.bad.length ? '要確認：' + sc.bad.join('、') : ''),
     sum: summarize_(month, emps, punches, leaves, conf_(), today, sc),
     pendingPunch: punches.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     pendingLeave: leaves.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),

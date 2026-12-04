@@ -287,9 +287,9 @@ $('adMonth').addEventListener('change', e => { if (e.target.value) adminLoad({ m
 $('pending').addEventListener('click', e => { const b = e.target.closest('[data-rev]'); if (b) review(b); });
 $('csvSum').addEventListener('click', () => {
   if (!AD) return;
-  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '薪資試算', '特休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
+  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '薪資試算', '特休', '補休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
     .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.schedDays, m.absent, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.pay,
-      m.leave['特休'] || 0, m.leave['事假'] || 0, m.leave['病假'] || 0, m.leave['公假'] || 0, m.leave['其他'] || 0, m.annualLeft, m.issues.join('；')])));
+      m.leave['特休'] || 0, m.leave['補休'] || 0, m.leave['事假'] || 0, m.leave['病假'] || 0, m.leave['公假'] || 0, m.leave['其他'] || 0, m.annualLeft, m.issues.join('；')])));
 });
 $('csvRecs').addEventListener('click', () => {
   if (!AD) return;
