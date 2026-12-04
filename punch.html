@@ -178,6 +178,17 @@ td.issue{white-space:normal;text-align:left;color:var(--warn);min-width:180px}
           <button id="adminOut">離開主管畫面</button>
         </div>
       </section>
+      <section class="card" id="schedCard">
+        <h2>上傳班表</h2>
+        <p class="note">選公司的 Excel 班表（.xlsx、.xlsm、.xls、.csv），先預覽讀到的班，確認後寫進試算表的「班表 YYYY-MM」分頁（同月份會整張蓋掉）。認得三種排法：填上下班時間（9-18）、員工出勤記錄表（◎ 上班）、排休表（空白＝上班）。姓名要和「員工」分頁一字不差。</p>
+        <div class="two">
+          <label>月份 <input type="month" id="scMonth"></label>
+          <label>檔案 <input type="file" id="scFile" accept=".xlsx,.xlsm,.xls,.csv"></label>
+        </div>
+        <label id="scSheetWrap" hidden>工作表 <select id="scSheet"></select></label>
+        <div id="scPreview"></div>
+        <div class="btns"><button id="scCheck">預覽</button><button class="primary" id="scSave" disabled>確認寫入</button></div>
+      </section>
       <section class="card" id="fixCard">
         <h2>逐日明細與修正</h2>
         <label>員工 <select id="adEmp"></select></label>
@@ -192,6 +203,6 @@ td.issue{white-space:normal;text-align:left;color:var(--warn);min-width:180px}
     </div>
   </div>
 </main>
-<script src="punch.js?v=9"></script>
+<script src="punch.js?v=10"></script>
 </body>
 </html>
