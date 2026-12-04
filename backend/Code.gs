@@ -7,7 +7,8 @@ var HEAD = {
   '請假': ['編號', '姓名', '日期', '假別', '天數', '原因', '狀態', '送出時間'],
   '設定': ['項目', '值', '說明'],
   '調整': ['編號', '姓名', '月份', '項目', '金額', '備註', '建立時間'],
-  '修改紀錄': ['時間', '對象', '類別', '動作', '修改前', '修改後', '原因'],
+  '修改紀錄': ['時間', '對象', '類別', '動作', '修改前', '修改後', '原因', '主管'],
+  '管理員': ['姓名', 'PIN', '停用', 'LINE', '備註'],
   '假別': ['假別', '給薪比例', '每年上限天數', '說明']
 };
 var CONF_DEFAULT = [
@@ -204,8 +205,9 @@ function handle_(q) {
   var a = q.action;
   if (a === 'names') return { ok: true, names: activeEmps_().map(function (e) { return e['姓名']; }) };
   if (a.indexOf('admin_') === 0) {
-    var pin = String(conf_()['管理員PIN'] || '');
-    if (!pin || String(q.adminPin || '') !== pin) return { ok: false, code: 'auth', msg: '管理員 PIN 不正確' };
+    var adm = adminAuth_(q.adminPin);
+    if (!adm) return { ok: false, code: 'auth', msg: '管理員 PIN 不正確' };
+    q._admin = adm['姓名'];
     if (a === 'admin_month') return adminMonth_(q);
     if (a === 'admin_review') return adminReview_(q);
     if (a === 'admin_punch') return adminFix_(q, adminPunch_);
@@ -295,6 +297,7 @@ function fix_(emp, q) {
     var m = mins_(rec['上班'], q.out);
     if (m <= 0 || m > 24 * 60) return { ok: false, msg: '下班時間要晚於上班時間，且不超過 24 小時' };
     update_('打卡', rec._row, { '下班': q.out, '來源': '補登下班', '補登原因': reason, '狀態': '待核', '送出時間': now });
+    notifyAdmins_(emp['姓名'] + ' 送出補登下班：' + rec['日期'] + ' ' + rec['上班'].slice(11) + ' – ' + q.out.slice(11) + '（' + reason + '）');
     return { ok: true, msg: '已送出補登，等主管核准' };
   }
   if (!RE_D.test(q.date) || q.date > today) return { ok: false, msg: '日期不對，不能補登未來的日期' };
@@ -311,6 +314,7 @@ function fix_(emp, q) {
     o['來源'] = '補登上班';
   }
   append_('打卡', o);
+  notifyAdmins_(emp['姓名'] + ' 送出補登：' + pShow_(o).replace('（待核）', '') + '（' + reason + '）');
   return { ok: true, msg: '已送出補登，等主管核准' };
 }
 
@@ -336,6 +340,7 @@ function leave_(emp, q) {
     var d2 = new Date(Date.parse(q.date) + k * 86400000).toISOString().slice(0, 10);
     append_('請假', { '編號': id_(), '姓名': emp['姓名'], '日期': d2, '假別': q.type, '天數': days, '原因': reason, '狀態': '待核', '送出時間': now });
   }
+  notifyAdmins_(emp['姓名'] + ' 送出請假：' + q.date + (n > 1 ? ' ~ ' + to : '') + ' ' + q.type + ' ' + (n > 1 ? n + ' 天' : days + ' 天') + (reason ? '（' + reason + '）' : ''));
   return { ok: true, msg: '已送出請假申請，等主管核准' };
 }
 
@@ -365,7 +370,7 @@ function adminMonth_(q) {
   var punches = rows_('打卡'), leaves = rows_('請假'), emps = rows_('員工').filter(function (e) { return e['姓名']; });
   var sc = sched_(month), adjs = rows_('調整');
   return {
-    ok: true, month: month, today: today,
+    ok: true, month: month, today: today, adminName: q._admin || '',
     schedNote: !sc.found ? '找不到「班表 ' + month + '」分頁，這個月不會檢查缺勤，也不會照班表提醒'
       : (sc.restMode ? '班表讀成排休表（空白＝上班，○V△▲★＝休）。' : '班表讀成上班表（有填時間或 ◎＝上班）。') + (sc.bad.length ? '要確認：' + sc.bad.join('、') : ''),
     sum: summarize_(month, emps, punches, leaves, conf_(), today, sc, adjs),
@@ -390,6 +395,9 @@ function adminReview_(q) {
     ch['上班'] = i; ch['下班'] = o; ch['日期'] = i.slice(0, 10); ch['來源'] = '主管修改';
   }
   update_(sheet, rec._row, ch);
+  var before = sheet === '打卡' ? pShow_(rec) : rec['日期'] + ' ' + rec['假別'] + ' ' + rec['天數'] + ' 天';
+  var after = ch['上班'] ? pShow_({ '上班': ch['上班'], '下班': ch['下班'], '狀態': ch['狀態'] }) : '';
+  append_('修改紀錄', { '時間': now_(), '對象': rec['姓名'], '類別': sheet === '打卡' ? '補登' : '請假', '動作': q.approve ? '核准' : '駁回', '修改前': before, '修改後': after, '原因': '審核', '主管': q._admin || '' });
   var r = adminMonth_(q);
   r.msg = q.approve ? '已核准' : '已駁回';
   return r;
@@ -401,11 +409,46 @@ function adminFix_(q, fn) {
   if (!reason) return { ok: false, msg: '請填修改原因（會留在修改紀錄）' };
   var r = fn(q, reason, now_());
   if (!r.ok) return r;
-  append_('修改紀錄', { '時間': now_(), '對象': r.who, '類別': r.kind, '動作': r.act, '修改前': r.before || '', '修改後': r.after || '', '原因': reason });
+  append_('修改紀錄', { '時間': now_(), '對象': r.who, '類別': r.kind, '動作': r.act, '修改前': r.before || '', '修改後': r.after || '', '原因': reason, '主管': q._admin || '' });
   var res = adminMonth_(q);
   res.msg = r.kind + '已' + r.act;
   return res;
 }
+// 管理員：「管理員」分頁一人一列（姓名、PIN、停用、LINE）。「設定」的管理員PIN 仍可登入，記為「總管理員」
+function adminRows_() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('管理員');
+  return sh ? rows_('管理員') : [];
+}
+function activeAdmins_() { return adminRows_().filter(function (a) { return a['姓名'] && !a['停用']; }); }
+function adminAuth_(pin) {
+  pin = String(pin || '').trim();
+  if (!pin) return null;
+  var a = activeAdmins_().filter(function (x) { return x['PIN'] !== '' && x['PIN'] === pin; })[0];
+  if (a) return a;
+  var p = String(conf_()['管理員PIN'] || '');
+  return p && pin === p ? { '姓名': '總管理員' } : null;
+}
+// 有人送出補登或請假時，通知已綁定 LINE 的主管。發不出去不影響員工送出
+function notifyAdmins_(text) {
+  try {
+    var conf = conf_();
+    if (!conf['LINE權杖']) return;
+    activeAdmins_().forEach(function (a) {
+      if (a['LINE']) linePost_('push', { to: a['LINE'], messages: [lineMsg_(text + '\n傳「待核」看全部，或到主管入口核准：\n' + lineLink_(conf))] }, conf);
+    });
+  } catch (err) {}
+}
+function pendingText_() {
+  var pp = rows_('打卡').filter(function (r) { return r['狀態'] === '待核'; });
+  var pl = rows_('請假').filter(function (r) { return r['狀態'] === '待核'; });
+  if (!pp.length && !pl.length) return '目前沒有待核准的補登或請假';
+  var out = ['待核准：補登 ' + pp.length + ' 筆、請假 ' + pl.length + ' 筆'];
+  pp.slice(0, 10).forEach(function (r) { out.push('・' + r['姓名'] + ' 補登 ' + pShow_(r).replace('（待核）', '') + (r['補登原因'] ? '（' + r['補登原因'] + '）' : '')); });
+  pl.slice(0, 10).forEach(function (r) { out.push('・' + r['姓名'] + ' 請假 ' + r['日期'] + ' ' + r['假別'] + ' ' + r['天數'] + ' 天' + (r['原因'] ? '（' + r['原因'] + '）' : '')); });
+  if (pp.length > 10 || pl.length > 10) out.push('…其餘請到主管入口查看');
+  return out.join('\n');
+}
+
 function empOk_(n) { return rows_('員工').some(function (e) { return e['姓名'] === n; }); }
 function pShow_(r) { return r['上班'].replace('T', ' ') + ' – ' + (r['下班'] ? r['下班'].slice(11) : '未下班') + '（' + r['狀態'] + '）'; }
 
@@ -577,6 +620,26 @@ function lineText_(uid, t, direct, conf) {
   var emps = activeEmps_();
   var emp = emps.filter(function (x) { return x['LINE'] === uid; })[0];
   var page = lineLink_(conf);
+  var adms = activeAdmins_(), adm = adms.filter(function (x) { return x['LINE'] === uid; })[0];
+  if (/^(取消綁定|解除綁定)$/.test(t)) {
+    var gone = [];
+    rows_('員工').forEach(function (x) { if (x['LINE'] === uid) { update_('員工', x._row, { 'LINE': '' }); gone.push(x['姓名']); } });
+    adminRows_().forEach(function (x) { if (x['LINE'] === uid) { update_('管理員', x._row, { 'LINE': '' }); gone.push(x['姓名'] + '（主管）'); } });
+    return gone.length ? '已取消綁定：' + gone.join('、') + '。這個 LINE 之後不能打卡，也不會再收到提醒或通知。' : '這個 LINE 沒有綁定任何人';
+  }
+  var ma = t.match(/^綁定主管\s+(\S+)\s+(\S+)$/);
+  if (ma) {
+    if (!direct) return '請在和官方帳號的一對一聊天裡綁定，不要在群組輸入 PIN';
+    var ta = adms.filter(function (x) { return x['姓名'] === ma[1] && x['PIN'] !== '' && x['PIN'] === ma[2]; })[0];
+    if (!ta) return '主管姓名或 PIN 不正確（請先在試算表「管理員」分頁新增）';
+    adminRows_().forEach(function (x) { if (x['LINE'] === uid && x._row !== ta._row) update_('管理員', x._row, { 'LINE': '' }); });
+    update_('管理員', ta._row, { 'LINE': uid });
+    return ta['姓名'] + ' 主管綁定完成。有人送出補登或請假時會用 LINE 通知你；傳「待核」可以看還沒核准的項目。';
+  }
+  if (/^(待核|待核准)$/.test(t)) {
+    if (!adm) return direct ? '只有綁定的主管可以查看。請傳：綁定主管 姓名 PIN' : '';
+    return pendingText_() + '\n\n核准請到主管入口：\n' + page;
+  }
   var m = t.match(/^綁定\s+(\S+)\s+(\S+)$/);
   if (m) {
     if (!direct) return '請在和官方帳號的一對一聊天裡綁定，不要在群組輸入 PIN';
@@ -586,7 +649,8 @@ function lineText_(uid, t, direct, conf) {
     update_('員工', target._row, { 'LINE': uid });
     return target['姓名'] + ' 綁定完成。之後傳「上班」「下班」就能打卡，傳「本月」看工時與薪資試算。';
   }
-  if (!emp) return direct ? '還沒綁定。請傳：綁定 姓名 PIN\n例如：綁定 小明 1234' : '';
+  if (!emp && adm) return direct ? adm['姓名'] + ' 主管可以傳：待核、取消綁定\n核准、月結請到主管入口：\n' + page : '';
+  if (!emp) return direct ? '還沒綁定。請傳：綁定 姓名 PIN\n例如：綁定 小明 1234\n主管請傳：綁定主管 姓名 PIN' : '';
   var r;
   if (/^(上班|上班打卡)$/.test(t)) r = punchIn_(emp);
   else if (/^(下班|下班打卡)$/.test(t)) r = punchOut_(emp);
@@ -608,7 +672,7 @@ function lineText_(uid, t, direct, conf) {
   }
   else if (/^(本月|查詢|狀態)$/.test(t)) r = { ok: true, msg: '' };
   else if (!direct) return ''; // 群組裡的一般聊天不回應
-  else return '可以傳：上班、下班、本月、班表、補下班 16:30\n請假或其他補登請到打卡頁：\n' + page;
+  else return '可以傳：上班、下班、本月、班表、補下班 16:30、取消綁定' + (adm ? '、待核' : '') + '\n請假或其他補登請到打卡頁：\n' + page;
   if (!r.ok) return emp['姓名'] + '：' + r.msg + (r.code === 'no_in' ? '\n' + page : '');
   var st = status_(emp), s = st.sum, lines = [emp['姓名'] + (r.msg ? '：' + r.msg : ' ' + Number(st.month.slice(5)) + ' 月')];
   if (!r.msg) {

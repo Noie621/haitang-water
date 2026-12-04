@@ -207,6 +207,7 @@ async function adminLoad(extra, btn) {
 function renderAdmin() {
   $('adminLogin').hidden = true; $('adminBody').hidden = false;
   $('adMonth').value = AD.month;
+  $('adminWho').textContent = AD.adminName ? '目前登入：' + AD.adminName + '（修改紀錄會記下是誰改的）' : '';
   const pp = AD.pendingPunch.map(r => `
     <div class="rec">
       <b>${esc(r['姓名'])}</b>　${md(r['日期'])}（${wd(r['日期'])}）${chip(r['來源'])}
@@ -278,7 +279,7 @@ function renderDetail() {
   $('adjList').innerHTML = adjs.length ? adjs.map(r => `<div class="item">${esc(r['項目'])} <b>${money(r['金額'])}</b> ${r['備註'] ? '<span class="note">' + esc(r['備註']) + '</span>' : ''}
     <button class="mini" data-act="edit-a" data-id="${esc(r['編號'])}">修改</button><button class="mini danger" data-act="del-a" data-id="${esc(r['編號'])}">刪除</button></div>`).join('')
     : '<div class="note">沒有加扣款。全勤獎金、無事故獎金、三節禮金或扣款都可以加在這裡，會算進薪資試算。</div>';
-  $('logList').innerHTML = (AD.log || []).length ? AD.log.map(r => `<div class="log"><b>${esc(r['時間'].replace('T', ' '))}</b>　${esc(r['對象'])}・${esc(r['類別'])}${esc(r['動作'])}
+  $('logList').innerHTML = (AD.log || []).length ? AD.log.map(r => `<div class="log"><b>${esc(r['時間'].replace('T', ' '))}</b>　${esc(r['對象'])}・${esc(r['類別'])}${esc(r['動作'])}${r['主管'] ? '（' + esc(r['主管']) + '）' : ''}
     ${r['修改前'] ? `<div>原本：${esc(r['修改前'])}</div>` : ''}${r['修改後'] ? `<div>改成：${esc(r['修改後'])}</div>` : ''}<div class="note">原因：${esc(r['原因'])}</div></div>`).join('')
     : '<div class="note">還沒有修改紀錄</div>';
   renderEditor();
