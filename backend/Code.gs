@@ -69,14 +69,14 @@ function setup() {
     sh.setFrozenRows(1);
   }
   var lt = ss.getSheetByName('假別');
-  if (lt.getLastRow() <= 1) LEAVE_DEFAULT.forEach(function (r) { lt.appendRow(r); });
+  if (lt.getLastRow() <= 1) LEAVE_DEFAULT.forEach(function (r) { append_('假別', { '假別': r[0], '給薪比例': r[1], '每年上限天數': r[2], '說明': r[3] }); });
   var conf = ss.getSheetByName('設定');
   var have = {};
   rows_('設定').forEach(function (r) { have[r['項目']] = true; });
   CONF_DEFAULT.forEach(function (c) {
     if (have[c[0]]) return;
     var v = c[0] === '管理員PIN' ? String(Math.floor(100000 + Math.random() * 900000)) : c[0] === 'LINE網址密鑰' ? Utilities.getUuid().replace(/-/g, '') : c[1];
-    conf.appendRow([c[0], v, c[2]]);
+    append_('設定', { '項目': c[0], '值': v, '說明': c[2] }); // 用 append_ 寫成純文字：appendRow 會把 17:00 轉成時間，讀不回來
   });
   // 每 10 分鐘檢查一次要不要發 LINE 打卡提醒
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'lineRemind') ScriptApp.deleteTrigger(t); });
