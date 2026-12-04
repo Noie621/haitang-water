@@ -132,6 +132,7 @@ function renderMe() {
     <div class="row"><span class="k">薪資試算</span><span class="v">${money(m.pay)}</span></div>
     ${m.adj ? `<div class="row"><span class="k">加扣款</span><span class="v">${esc(m.adjItems.join('、'))}</span></div>` : ''}
     <div class="row"><span class="k">本月請假</span><span class="v">${esc(lv)}</span></div>
+    ${m.yearUse.filter(u => u.cap).map(u => `<div class="row"><span class="k">${esc(u.type)}（今年）</span><span class="v">已用 ${u.used}／${u.cap} 天</span></div>`).join('')}
     <div class="row"><span class="k">特休</span><span class="v">已用 ${m.annualUsed} 天，剩 ${m.annualLeft} 天<span class="note">（${esc(m.annualTo.slice(0, 10))} 前）</span></span></div>
     ${m.issues.map(i => `<div class="note c-wait">⚠ ${esc(i)}</div>`).join('')}
     <div class="note">薪資為試算，未含勞健保等扣款，實際以主管結算為準。</div>`;
@@ -150,6 +151,8 @@ function renderMe() {
     <div class="rec"><b>${md(r['日期'])}（${wd(r['日期'])}）</b> ${esc(r['假別'])} ${esc(r['天數'])} 天 ${chip(r['狀態'])}
     ${r['原因'] ? `<div class="why">${esc(r['原因'])}</div>` : ''}</div>`).join('');
 
+  const lt = $('lvType'), keep = lt.value;
+  lt.innerHTML = (s.leaveTypes || []).map(t => `<option${t === keep ? ' selected' : ''}>${esc(t)}</option>`).join('');
   for (const id of ['fixDate', 'lvFrom', 'lvTo']) if (!$(id).value) $(id).value = s.today;
   $('fixDate').max = s.today;
 }
@@ -298,7 +301,7 @@ function renderEditor() {
       <label>下班 <input type="time" id="edOut" value="${esc(r['下班'] ? hm(r['下班']) : r['上班'] ? '' : sh ? sh.out : '')}"></label></div>
       <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="edNext" style="width:auto"${outNext ? ' checked' : ''}> 下班是隔天（跨午夜）</label>`;
   } else if (e.kind === 'l') {
-    const ty = ['特休', '補休', '事假', '病假', '公假', '其他'];
+    const ty = AD.leaveTypes || [];
     body = `<label>日期 <input type="date" id="edDate" value="${esc(r['日期'] || e.date)}"></label>
       <div class="two"><label>假別 <select id="edType">${ty.map(t => `<option${t === r['假別'] ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>天數 <select id="edDays"><option value="1">一天</option><option value="0.5"${r['天數'] === '0.5' ? ' selected' : ''}>半天</option></select></label></div>`;
@@ -409,9 +412,9 @@ $('adMonth').addEventListener('change', e => { if (e.target.value) adminLoad({ m
 $('pending').addEventListener('click', e => { const b = e.target.closest('[data-rev]'); if (b) review(b); });
 $('csvSum').addEventListener('click', () => {
   if (!AD) return;
-  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '加扣款', '加扣款明細', '薪資試算', '特休', '補休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
-    .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.schedDays, m.absent, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.adj, m.adjItems.join('；'), m.pay,
-      m.leave['特休'] || 0, m.leave['補休'] || 0, m.leave['事假'] || 0, m.leave['病假'] || 0, m.leave['公假'] || 0, m.leave['其他'] || 0, m.annualLeft, m.issues.join('；')])));
+  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '加扣款', '加扣款明細', '有薪假工資', '薪資試算'].concat(AD.leaveTypes, ['特休剩餘', '要注意'])]
+    .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.schedDays, m.absent, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.adj, m.adjItems.join('；'), m.leavePay, m.pay
+].concat(AD.leaveTypes.map(t => m.leave[t] || 0), [m.annualLeft, m.issues.join('；')]))));
 });
 $('csvRecs').addEventListener('click', () => {
   if (!AD) return;

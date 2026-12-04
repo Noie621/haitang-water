@@ -7,7 +7,8 @@ var HEAD = {
   '請假': ['編號', '姓名', '日期', '假別', '天數', '原因', '狀態', '送出時間'],
   '設定': ['項目', '值', '說明'],
   '調整': ['編號', '姓名', '月份', '項目', '金額', '備註', '建立時間'],
-  '修改紀錄': ['時間', '對象', '類別', '動作', '修改前', '修改後', '原因']
+  '修改紀錄': ['時間', '對象', '類別', '動作', '修改前', '修改後', '原因'],
+  '假別': ['假別', '給薪比例', '每年上限天數', '說明']
 };
 var CONF_DEFAULT = [
   ['管理員PIN', '', '主管查看月結、核准補登用。請改成自己的號碼'],
@@ -16,15 +17,44 @@ var CONF_DEFAULT = [
   ['休息扣除門檻小時', '6', '單日工時超過這個時數才扣休息時間'],
   ['休息扣除分鐘', '0', '午休有給薪所以填 0（不扣）。若改成不給薪，填要扣的分鐘數'],
   ['計算加班費', '是', '是：平日加班前 2 小時 ×1.34、之後 ×1.67。否：全部照原時薪'],
-  ['事假扣薪比例', '1', '月薪人員：每天扣 月薪÷30 × 這個比例'],
-  ['病假扣薪比例', '0.5', '月薪人員：每天扣 月薪÷30 × 這個比例'],
+  ['時薪人員有薪假每天時數', '7.5', '時薪人員請有薪假（特休、婚假、喪假…）時，一天以幾小時的工資計算'],
   ['班表預設時間', '9:00-16:30', '班表格子只畫 ◎（上班）沒寫時間時，用這個時間來提醒打卡'],
   ['LINE權杖', '', '要用 LINE 打卡才填：LINE 官方帳號 Messaging API 的 Channel access token'],
   ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
   ['LINE下班提醒幾點', '19', '當天沒排班的人：到這個整點還沒打下班卡就用 LINE 提醒。留空就不提醒。有排班的人照班表時間提醒'],
   ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 回覆裡附的連結']
 ];
-var LEAVE_TYPES = ['特休', '補休', '事假', '病假', '公假', '其他'];
+// 假別預設值（依勞基法、勞工請假規則、性別平等工作法）。安裝後在「假別」分頁可以改給薪比例和上限
+var LEAVE_DEFAULT = [
+  ['特休', '1', '', '天數依到職日自動計算（勞基法第 38 條），工資照給'],
+  ['補休', '1', '', '加班換補休，工資照給'],
+  ['事假', '0', '14', '一年 14 日內，不給薪'],
+  ['家庭照顧假', '0', '7', '一年 7 日，併入事假計算，不給薪'],
+  ['病假', '0.5', '30', '普通傷病假（未住院）一年 30 日內工資折半'],
+  ['生理假', '0.5', '12', '每月 1 日，工資折半；全年 3 日內不併入病假，超過的併入病假'],
+  ['婚假', '1', '', '8 日，工資照給'],
+  ['喪假（父母、養父母、繼父母、配偶）', '1', '', '8 日，工資照給'],
+  ['喪假（祖父母、子女、配偶的父母）', '1', '', '6 日，工資照給'],
+  ['喪假（曾祖父母、兄弟姊妹、配偶的祖父母）', '1', '', '3 日，工資照給'],
+  ['公假', '1', '', '依法令規定，工資照給'],
+  ['公傷病假', '1', '', '職業災害醫療期間，工資照給'],
+  ['產假', '1', '', '分娩前後 8 週；任職未滿 6 個月者工資減半，請在修正時改用「其他」並註明'],
+  ['產檢假', '1', '7', '7 日，工資照給'],
+  ['陪產檢及陪產假', '1', '7', '7 日，工資照給'],
+  ['其他', '0', '', '請在原因寫清楚；需要給薪可在這張表改比例']
+];
+function leaveTypes_() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('假別'), res = {}, list = [];
+  var src = sh ? rows_('假別').map(function (r) { return [r['假別'], r['給薪比例'], r['每年上限天數']]; }) : LEAVE_DEFAULT;
+  src.forEach(function (r) {
+    if (!r[0] || res[r[0]]) return;
+    var ratio = Number(r[1]);
+    res[r[0]] = { ratio: isFinite(ratio) && r[1] !== '' ? Math.max(0, Math.min(1, ratio)) : 0, cap: Number(r[2]) || 0 };
+    list.push(r[0]);
+  });
+  if (!res['特休']) { res['特休'] = { ratio: 1, cap: 0 }; list.unshift('特休'); }
+  return { map: res, list: list };
+}
 var RE_DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 var RE_D = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -38,6 +68,8 @@ function setup() {
     sh.getRange(1, 1, 1, HEAD[name].length).setValues([HEAD[name]]); // 標題列（舊版升級時補上新欄位）
     sh.setFrozenRows(1);
   }
+  var lt = ss.getSheetByName('假別');
+  if (lt.getLastRow() <= 1) LEAVE_DEFAULT.forEach(function (r) { lt.appendRow(r); });
   var conf = ss.getSheetByName('設定');
   var have = {};
   rows_('設定').forEach(function (r) { have[r['項目']] = true; });
@@ -288,7 +320,7 @@ function leave_(emp, q) {
   var days = Number(q.days);
   var to = q.dateTo || q.date;
   if (!RE_D.test(q.date) || !RE_D.test(to) || to < q.date) return { ok: false, msg: '請假日期不對' };
-  if (LEAVE_TYPES.indexOf(q.type) < 0) return { ok: false, msg: '請選擇假別' };
+  if (!leaveTypes_().map[q.type]) return { ok: false, msg: '請選擇假別' };
   if (days !== 0.5 && days !== 1) return { ok: false, msg: '每天只能請半天或一天' };
   var n = Math.round((Date.parse(to) - Date.parse(q.date)) / 86400000) + 1;
   if (n > 31) return { ok: false, msg: '一次最多請 31 天' };
@@ -320,7 +352,7 @@ function status_(emp, month) {
     missing: punches.filter(function (r) { return r['上班'] && !r['下班'] && r['日期'] < today && live_(r); }).map(pub_),
     recs: punches.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_),
     leaves: leaves.filter(function (r) { return r['日期'].slice(0, 7) === month || r['日期'] >= today; }).map(pub_),
-    hasSched: scToday.found, shift: (scToday.map[name] || {})[today] || null,
+    leaveTypes: leaveTypes_().list, hasSched: scToday.found, shift: (scToday.map[name] || {})[today] || null,
     adjs: rows_('調整').filter(function (r) { return r['姓名'] === name && r['月份'] === month; }).map(pub_),
     sum: summarize_(month, [emp], punches, leaves, conf_(), today, month === today.slice(0, 7) ? scToday : sched_(month), rows_('調整'))[0]
   };
@@ -337,7 +369,7 @@ function adminMonth_(q) {
     schedNote: !sc.found ? '找不到「班表 ' + month + '」分頁，這個月不會檢查缺勤，也不會照班表提醒'
       : (sc.restMode ? '班表讀成排休表（空白＝上班，○V△▲★＝休）。' : '班表讀成上班表（有填時間或 ◎＝上班）。') + (sc.bad.length ? '要確認：' + sc.bad.join('、') : ''),
     sum: summarize_(month, emps, punches, leaves, conf_(), today, sc, adjs),
-    sched: sc.map, emps: emps.map(function (e) { return e['姓名']; }),
+    leaveTypes: leaveTypes_().list, sched: sc.map, emps: emps.map(function (e) { return e['姓名']; }),
     adjs: adjs.filter(function (r) { return r['月份'] === month; }).map(pub_),
     log: rows_('修改紀錄').slice(-60).reverse().map(pub_),
     pendingPunch: punches.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
@@ -411,7 +443,7 @@ function adminLeave_(q, reason, now) {
   var name = rec ? rec['姓名'] : String(q.name || ''), days = Number(q.days);
   if (!empOk_(name)) return { ok: false, msg: '找不到這位員工' };
   if (!RE_D.test(q.date || '')) return { ok: false, msg: '日期不對' };
-  if (LEAVE_TYPES.indexOf(q.type) < 0) return { ok: false, msg: '請選擇假別' };
+  if (!leaveTypes_().map[q.type]) return { ok: false, msg: '請選擇假別' };
   if (days !== 0.5 && days !== 1) return { ok: false, msg: '只能請半天或一天' };
   var used = 0;
   all.forEach(function (r) { if (r['姓名'] === name && r['日期'] === q.date && live_(r) && (!rec || r._row !== rec._row)) used += Number(r['天數']) || 0; });
@@ -446,6 +478,7 @@ function adminAdjust_(q, reason, now) {
 
 // ===== 工時、薪資、休假試算 =====
 function summarize_(month, emps, punches, leaves, conf, today, sc, adjs) {
+  var LT = leaveTypes_().map, lvHours = Number(conf['時薪人員有薪假每天時數']) || 7.5;
   var std = (Number(conf['每日正常工時']) || 8) * 60;
   var brkOver = (Number(conf['休息扣除門檻小時']) || 0) * 60;
   var brk = Number(conf['休息扣除分鐘']) || 0;
@@ -477,7 +510,7 @@ function summarize_(month, emps, punches, leaves, conf, today, sc, adjs) {
       var o = cut ? Math.min(byDay[d].late, m) : Math.max(0, m - std), n = m - o;
       norm += n; ot1 += Math.min(o, 120); ot2 += Math.max(0, o - 120);
     }
-    var lv = {}, annualUsed = 0, lvPending = 0, an = annual_(e['到職日'], today);
+    var lv = {}, yu = {}, annualUsed = 0, lvPending = 0, an = annual_(e['到職日'], today);
     leaves.forEach(function (r) {
       if (r['姓名'] !== name || !live_(r)) return;
       seen[r['日期']] = true;
@@ -485,7 +518,17 @@ function summarize_(month, emps, punches, leaves, conf, today, sc, adjs) {
       if (r['狀態'] === '待核') { if (r['日期'].slice(0, 7) === month) lvPending += n; return; }
       if (r['假別'] === '特休' && (an ? r['日期'] >= an.from && r['日期'] < an.to : r['日期'].slice(0, 4) === year)) annualUsed += n;
       if (r['日期'].slice(0, 7) === month) lv[r['假別']] = (lv[r['假別']] || 0) + n;
+      if (r['日期'].slice(0, 4) === year && r['日期'] <= month + '-31') yu[r['假別']] = (yu[r['假別']] || 0) + n; // 今年到這個月底為止
     });
+    var yearUse = [];
+    Object.keys(yu).forEach(function (t) {
+      var cap = LT[t] ? LT[t].cap : 0;
+      if (t === '特休') return;
+      yearUse.push({ type: t, used: yu[t], cap: cap });
+      if (cap && yu[t] > cap) issues.push(t + ' 今年已請 ' + yu[t] + ' 天，超過上限 ' + cap + ' 天');
+    });
+    var paidDays = 0, unpaidDays = 0;
+    Object.keys(lv).forEach(function (t) { var ra = LT[t] ? LT[t].ratio : 0; paidDays += lv[t] * ra; unpaidDays += lv[t] * (1 - ra); });
     var mine = (sc && sc.map[name]) || {}, schedDays = 0;
     Object.keys(mine).sort().forEach(function (d) {
       schedDays++;
@@ -495,12 +538,13 @@ function summarize_(month, emps, punches, leaves, conf, today, sc, adjs) {
     if (lvPending) issues.push(lvPending + ' 天請假待核准');
     var hr = monthly ? amount / 240 : amount;
     var otPay = ot ? (ot1 / 60) * hr * 1.34 + (ot2 / 60) * hr * 1.67 : (monthly ? 0 : ((ot1 + ot2) / 60) * hr);
-    var deduct = 0, base;
+    var deduct = 0, base, leavePay = 0;
     if (monthly) {
       base = amount;
-      deduct = (amount / 30) * ((lv['事假'] || 0) * (Number(conf['事假扣薪比例']) || 0) + (lv['病假'] || 0) * (Number(conf['病假扣薪比例']) || 0));
+      deduct = (amount / 30) * unpaidDays; // 月薪：沒給薪的部分按日扣
     } else {
       base = (norm / 60) * hr;
+      leavePay = paidDays * lvHours * hr; // 時薪：有給薪的假按每天時數補發
     }
     var adj = 0, adjItems = [];
     (adjs || []).forEach(function (r) { if (r['姓名'] === name && r['月份'] === month) { adj += Number(r['金額']) || 0; adjItems.push(r['項目'] + ' ' + r['金額']); } });
@@ -508,7 +552,7 @@ function summarize_(month, emps, punches, leaves, conf, today, sc, adjs) {
     return {
       name: name, type: monthly ? '月薪' : '時薪', amount: amount, days: days, schedDays: schedDays, absent: absent,
       normMin: norm, ot1Min: ot1, ot2Min: ot2, pendingMin: pendingMin,
-      base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), adj: adj, adjItems: adjItems, pay: Math.round(base + otPay - deduct) + adj,
+      base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), leavePay: Math.round(leavePay), adj: adj, adjItems: adjItems, pay: Math.round(base + otPay + leavePay - deduct) + adj, yearUse: yearUse,
       leave: lv, annualQuota: quota, annualUsed: annualUsed, annualLeft: quota - annualUsed, annualTo: an ? an.to : year + '-12-31', issues: issues
     };
   });
