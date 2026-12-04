@@ -431,7 +431,27 @@ $('useGeo').addEventListener('click', () => {
   }, e => alert('無法取得位置：' + e.message), { enableHighAccuracy: true, timeout: 15000 });
 });
 $('refresh').addEventListener('click', refresh);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); punchReminder(); } });
+
+/* ---------- 打卡提醒：這支手機登入過打卡頁，就在首頁提醒還沒打卡 ---------- */
+async function punchReminder() {
+  const bar = $('punchBar');
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem('haitang-punch') || '{}'); } catch (e) {}
+  if (!p.api || !p.name || !p.pin) return;
+  try {
+    const r = await (await fetch(p.api, { method: 'POST', body: JSON.stringify({ action: 'status', name: p.name, pin: p.pin }) })).json();
+    if (!r.ok) return;
+    const done = r.recs.some(x => x['日期'] === r.today && x['下班']);
+    const miss = r.missing.length ? '有 ' + r.missing.length + ' 天忘了打下班卡' : '';
+    if (miss && (r.current || done)) { bar.className = 'punchbar todo'; bar.textContent = '⚠ ' + miss + '，點這裡補登 ›'; }
+    else if (miss) { bar.className = 'punchbar todo'; bar.textContent = '⚠ 今天還沒打上班卡，另' + miss + ' ›'; }
+    else if (r.current) { bar.className = 'punchbar on'; bar.textContent = '上班中（' + r.current['上班'].slice(11, 16) + ' 打卡），下班記得打卡 ›'; }
+    else if (done) { bar.className = 'punchbar'; bar.textContent = '今天已下班打卡 ›'; }
+    else { bar.className = 'punchbar todo'; bar.textContent = '⚠ ' + r.name + '，今天還沒打上班卡，點這裡打卡 ›'; }
+  } catch (e) { /* 連不上就維持一般連結，不顯示猜測的狀態 */ }
+}
+punchReminder();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 fillForm();
