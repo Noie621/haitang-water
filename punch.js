@@ -207,6 +207,7 @@ async function adminLoad(extra, btn) {
 function renderAdmin() {
   $('adminLogin').hidden = true; $('adminBody').hidden = false;
   $('adMonth').value = AD.month;
+  if (!$('scMonth').value) $('scMonth').value = AD.month;
   $('adminWho').textContent = AD.adminName ? '目前登入：' + AD.adminName + '（修改紀錄會記下是誰改的）' : '';
   const pp = AD.pendingPunch.map(r => `
     <div class="rec">
@@ -432,3 +433,68 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && P.
 
 tick(); setInterval(tick, 10000);
 boot();
+
+/* ---------- 主管：上傳班表 ---------- */
+let SC = { wb: null, file: '', prev: null };
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    s.onload = ok; s.onerror = () => no(new Error('讀檔工具載入失敗，請確認網路'));
+    document.head.appendChild(s);
+  });
+}
+// 讀成二維陣列：一般格子用 Excel 顯示的文字，日期格子送 @D:YYYY-MM-DD 讓後端判斷是「幾號」還是被轉成日期的 9-18
+function scRows() {
+  const ws = SC.wb.Sheets[$('scSheet').value];
+  const raw = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: true });
+  const txt = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: true });
+  const p2 = (n) => String(n).padStart(2, '0');
+  return raw.map((r, i) => r.map((x, j) => x instanceof Date
+    ? '@D:' + x.getFullYear() + '-' + p2(x.getMonth() + 1) + '-' + p2(x.getDate())
+    : String((txt[i] || [])[j] ?? x ?? '')))
+    .filter(r => r.some(x => x !== ''));
+}
+function renderSc(r) {
+  const kind = r.restMode ? '讀成排休表（空白＝上班，用「設定」的班表預設時間）' : '讀成上班表（有填時間或 ◎＝上班）';
+  $('scPreview').innerHTML = `<div class="note">${kind}${r.exists ? `。注意：「班表 ${esc(r.month)}」已經有內容，寫入會整張蓋掉` : ''}</div>`
+    + (r.people.length ? `<div>讀到 ${r.people.length} 人：${r.people.map(p => `${esc(p.name)} ${p.days} 天`).join('、')}</div>`
+      : '<div class="c-no">沒有讀到任何員工的班</div>')
+    + (r.bad.length ? `<div class="note c-wait">要確認：${r.bad.map(esc).join('、')}</div>` : '');
+}
+async function scCheck() {
+  if (!SC.wb) { say('請先選班表檔案', false); return; }
+  $('scSave').disabled = true; SC.prev = null;
+  let rows;
+  try { rows = scRows(); } catch (e) { say('讀不懂這張工作表：' + e.message, false); return; }
+  const r = await call({ action: 'admin_sched', adminPin, dry: true, month: $('scMonth').value, rows }, $('scCheck'));
+  if (!r) return;
+  if (!r.ok) { if (r.code === 'auth') { adminPin = ''; $('adminBody').hidden = true; $('adminLogin').hidden = false; } return; }
+  SC.prev = r; renderSc(r); $('scSave').disabled = !r.people.length;
+}
+$('scFile').addEventListener('change', async () => {
+  const f = $('scFile').files[0];
+  SC = { wb: null, file: '', prev: null }; $('scSave').disabled = true; $('scPreview').innerHTML = '';
+  if (!f) return;
+  try { await loadXlsx(); SC.wb = XLSX.read(await f.arrayBuffer(), { cellDates: true }); SC.file = f.name; }
+  catch (e) { say('讀不到這個檔案：' + e.message, false); return; }
+  const names = SC.wb.SheetNames;
+  $('scSheet').innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+  $('scSheet').value = names.find(n => /班|出勤|排休/.test(n)) || names[0];
+  $('scSheetWrap').hidden = names.length < 2;
+  scCheck();
+});
+$('scSheet').addEventListener('change', scCheck);
+$('scMonth').addEventListener('change', () => { if (SC.wb) scCheck(); });
+$('scCheck').addEventListener('click', scCheck);
+$('scSave').addEventListener('click', async () => {
+  if (!SC.prev) return;
+  if (SC.prev.exists && !confirm('「班表 ' + SC.prev.month + '」已經有內容，確定整張蓋掉嗎？')) return;
+  const r = await call({ action: 'admin_sched', adminPin, month: $('scMonth').value, rows: scRows(), file: SC.file }, $('scSave'));
+  if (!r) return;
+  if (!r.ok) { if (r.code === 'auth') { adminPin = ''; $('adminBody').hidden = true; $('adminLogin').hidden = false; } return; }
+  AD = r; renderAdmin();
+  $('scSave').disabled = true; SC.prev = null;
+  $('scPreview').innerHTML = `<div class="c-ok">${esc(r.msg)}</div>`;
+});

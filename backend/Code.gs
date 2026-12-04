@@ -121,10 +121,11 @@ function parseShift_(c) {
 // 2. 公司 Excel「員工出勤記錄表」：格子畫 ◎ 是上班，○△◇╳ 是沒班
 // 3. 排休表（公司每月實際用的）：空白是上班，○主管排休 V自己排休 △補休 ▲特休 ★其他 是休假
 //    有「排休」「上班人數」字樣，或整張只有休假符號時，就當作這一種
-function sched_(month) {
-  var sh = schedSheet_(month), res = { found: !!sh, map: {}, bad: [], restMode: false };
-  if (!sh) return res;
-  var v = sh.getDataRange().getValues(), i, j;
+// vals：直接給二維陣列（上傳班表預覽用），不給就讀「班表 YYYY-MM」分頁
+function sched_(month, vals) {
+  var sh = vals ? null : schedSheet_(month), res = { found: !!(vals || sh), map: {}, bad: [], restMode: false };
+  if (!res.found) return res;
+  var v = vals || sh.getDataRange().getValues(), i, j;
   var isDate = function (x) { return Object.prototype.toString.call(x) === '[object Date]'; };
   var dayOf = function (x) { var n = isDate(x) ? Number(tp_(x).slice(8, 10)) : Number(txt_(x)); return txt_(x) !== '' && n >= 1 && n <= 31 && n === Math.floor(n) ? n : 0; };
   var last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate();
@@ -210,6 +211,7 @@ function handle_(q) {
     q._admin = adm['姓名'];
     if (a === 'admin_month') return adminMonth_(q);
     if (a === 'admin_review') return adminReview_(q);
+    if (a === 'admin_sched') return adminSched_(q);
     if (a === 'admin_punch') return adminFix_(q, adminPunch_);
     if (a === 'admin_leave') return adminFix_(q, adminLeave_);
     if (a === 'admin_adjust') return adminFix_(q, adminAdjust_);
@@ -400,6 +402,46 @@ function adminReview_(q) {
   append_('修改紀錄', { '時間': now_(), '對象': rec['姓名'], '類別': sheet === '打卡' ? '補登' : '請假', '動作': q.approve ? '核准' : '駁回', '修改前': before, '修改後': after, '原因': '審核', '主管': q._admin || '' });
   var r = adminMonth_(q);
   r.msg = q.approve ? '已核准' : '已駁回';
+  return r;
+}
+
+// ===== 主管上傳班表：前端把 Excel 讀成二維陣列送來，先預覽（dry），確認後整張寫進「班表 YYYY-MM」 =====
+function adminSched_(q) {
+  var month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : '';
+  if (!month) return { ok: false, msg: '請選擇班表的月份' };
+  var rows = q.rows;
+  if (!Array.isArray(rows) || !rows.length) return { ok: false, msg: '檔案裡沒有資料' };
+  if (rows.length > 300) return { ok: false, msg: '列數太多（最多 300 列），請只選班表那一張工作表' };
+  // 日期儲存格前端送成 @D:YYYY-MM-DD：日期最多的那一列是日期列（換成幾號）；其他列的日期多半是 Excel 把 9-18 變成 9 月 18 日，換回 9-18
+  var isD = function (x) { return /^@D:\d{4}-\d{2}-\d{2}$/.test(x); };
+  var w = 1, dr = -1, best = 2;
+  rows = rows.map(function (r) { r = Array.isArray(r) ? r.slice(0, 80) : []; w = Math.max(w, r.length); return r; });
+  rows.forEach(function (r, i) { var n = r.filter(function (x) { return isD(String(x)); }).length; if (n > best) { best = n; dr = i; } });
+  var vals = rows.map(function (r, i) {
+    var o = [];
+    for (var j = 0; j < w; j++) {
+      var x = String(r[j] === undefined || r[j] === null ? '' : r[j]).trim().slice(0, 60);
+      if (isD(x)) x = i === dr ? String(Number(x.slice(11, 13))) : Number(x.slice(8, 10)) + '-' + Number(x.slice(11, 13));
+      o.push(x);
+    }
+    return o;
+  });
+  var res = sched_(month, vals), exists = !!schedSheet_(month);
+  var out = { ok: true, month: month, exists: exists, restMode: res.restMode, bad: res.bad.slice(0, 30),
+    people: Object.keys(res.map).map(function (n) { return { name: n, days: Object.keys(res.map[n]).length }; }) };
+  if (q.dry) return out;
+  if (!out.people.length) return { ok: false, msg: '沒有讀到任何員工的班，請確認姓名和「員工」分頁一致、有 1～31 日的日期列' };
+  var sh = schedSheet_(month) || SpreadsheetApp.getActiveSpreadsheet().insertSheet('班表 ' + month);
+  sh.clearContents();
+  if (sh.getMaxRows() < vals.length) sh.insertRowsAfter(sh.getMaxRows(), vals.length - sh.getMaxRows());
+  if (sh.getMaxColumns() < w) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setNumberFormat('@'); // 當文字，9-18 才不會變日期
+  sh.getRange(1, 1, vals.length, w).setValues(vals);
+  var file = String(q.file || '').slice(0, 80);
+  append_('修改紀錄', { '時間': now_(), '對象': '班表 ' + month, '類別': '班表', '動作': exists ? '上傳覆蓋' : '上傳', '修改前': '', '修改後': out.people.length + ' 人' + (file ? '（' + file + '）' : ''), '原因': '上傳班表', '主管': q._admin || '' });
+  var r = adminMonth_(q);
+  r.msg = '已寫入「班表 ' + month + '」：' + out.people.length + ' 人';
+  r.upload = out;
   return r;
 }
 
