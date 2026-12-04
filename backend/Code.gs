@@ -15,7 +15,7 @@ var CONF_DEFAULT = [
   ['計算加班費', '是', '是：平日加班前 2 小時 ×1.34、之後 ×1.67。否：全部照原時薪'],
   ['事假扣薪比例', '1', '月薪人員：每天扣 月薪÷30 × 這個比例'],
   ['病假扣薪比例', '0.5', '月薪人員：每天扣 月薪÷30 × 這個比例'],
-  ['班表預設時間', '9-18', '班表格子只畫 ◎（上班）沒寫時間時，用這個時間來提醒打卡'],
+  ['班表預設時間', '9:00-16:30', '班表格子只畫 ◎（上班）沒寫時間時，用這個時間來提醒打卡'],
   ['LINE權杖', '', '要用 LINE 打卡才填：LINE 官方帳號 Messaging API 的 Channel access token'],
   ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
   ['LINE下班提醒幾點', '19', '當天沒排班的人：到這個整點還沒打下班卡就用 LINE 提醒。留空就不提醒。有排班的人照班表時間提醒'],
@@ -120,7 +120,7 @@ function sched_(month) {
     else if (x.c !== '') hasRest = true;
   }); });
   res.restMode = /排休|上班人數/.test(all) || (!hasWork && hasRest);
-  var def = parseShift_(String(conf_()['班表預設時間'] || '')) || parseShift_('9-18');
+  var def = parseShift_(String(conf_()['班表預設時間'] || '')) || parseShift_('9:00-16:30');
   rows.forEach(function (r) { r.cells.forEach(function (x) {
     var c = x.c, s = null;
     if (/^(◎|上班|班)$/.test(c)) s = def;
