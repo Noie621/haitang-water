@@ -145,11 +145,23 @@ td.issue{white-space:normal;text-align:left;color:var(--warn);min-width:180px}
       <div class="btns"><button class="primary" id="lvSend">送出請假</button></div>
     </details>
 
+    <details class="card" id="swapBox">
+      <summary>調休（把一天班和一天休假對調）</summary>
+      <p class="note">主管核准後，班表會自動改成：上班日那天休、休假日那天照原本的班別上班。</p>
+      <div class="two">
+        <label>原本上班、改休的日期 <input type="date" id="swOff"></label>
+        <label>原本休假、改上班的日期 <input type="date" id="swOn"></label>
+      </div>
+      <label>原因 <input id="swReason" maxlength="200"></label>
+      <div class="btns"><button class="primary" id="swSend">送出調休</button></div>
+    </details>
+
     <section class="card">
       <h2>打卡紀錄 <input type="month" id="meMonth" style="width:auto;float:right;padding:2px 6px"></h2>
       <div id="recs"></div>
     </section>
     <section class="card" id="lvCard" hidden><h2>請假紀錄</h2><div id="lvs"></div></section>
+    <section class="card" id="swCard" hidden><h2>調休申請</h2><div id="sws"></div></section>
     <div class="btns"><button id="logout">登出</button><button id="toAdmin">主管入口</button></div>
   </div>
 
@@ -203,6 +215,6 @@ td.issue{white-space:normal;text-align:left;color:var(--warn);min-width:180px}
     </div>
   </div>
 </main>
-<script src="punch.js?v=10"></script>
+<script src="punch.js?v=11"></script>
 </body>
 </html>
