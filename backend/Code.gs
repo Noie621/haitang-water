@@ -9,6 +9,7 @@ var HEAD = {
   '調整': ['編號', '姓名', '月份', '項目', '金額', '備註', '建立時間'],
   '修改紀錄': ['時間', '對象', '類別', '動作', '修改前', '修改後', '原因', '主管'],
   '管理員': ['姓名', 'PIN', '停用', 'LINE', '備註'],
+  '調休': ['編號', '姓名', '上班日改休', '休假日改上班', '班別', '原因', '狀態', '送出時間'],
   '假別': ['假別', '給薪比例', '每年上限天數', '說明']
 };
 var CONF_DEFAULT = [
@@ -123,7 +124,7 @@ function parseShift_(c) {
 //    有「排休」「上班人數」字樣，或整張只有休假符號時，就當作這一種
 // vals：直接給二維陣列（上傳班表預覽用），不給就讀「班表 YYYY-MM」分頁
 function sched_(month, vals) {
-  var sh = vals ? null : schedSheet_(month), res = { found: !!(vals || sh), map: {}, bad: [], restMode: false };
+  var sh = vals ? null : schedSheet_(month), res = { found: !!(vals || sh), map: {}, pos: {}, bad: [], restMode: false };
   if (!res.found) return res;
   var v = vals || sh.getDataRange().getValues(), i, j;
   var isDate = function (x) { return Object.prototype.toString.call(x) === '[object Date]'; };
@@ -150,7 +151,7 @@ function sched_(month, vals) {
       if (name.length <= 6 && !/^(星期|上班人數|人數|合計|日期|備註|曠職|休假|病假|事假)$/.test(name)) res.bad.push(name + '（不在「員工」分頁，請確認名字一致）');
       continue;
     }
-    rows.push({ name: name, cells: cols.map(function (k) { return { d: k.d, raw: v[i][k.c], c: txt_(v[i][k.c]) }; }) });
+    rows.push({ name: name, cells: cols.map(function (k) { return { d: k.d, raw: v[i][k.c], c: txt_(v[i][k.c]), r: i + 1, col: k.c + 1 }; }) });
   }
   rows.forEach(function (r) { r.cells.forEach(function (x) {
     if (/^(◎|上班|班)$/.test(x.c) || (!isDate(x.raw) && parseShift_(x.c))) hasWork = true;
@@ -160,10 +161,11 @@ function sched_(month, vals) {
   var def = parseShift_(String(conf_()['班表預設時間'] || '')) || parseShift_('9:00-16:30');
   rows.forEach(function (r) { r.cells.forEach(function (x) {
     var c = x.c, s = null;
+    (res.pos[r.name] = res.pos[r.name] || {})[month + '-' + ('0' + x.d).slice(-2)] = { r: x.r, c: x.col }; // 調休核准時改這一格
     if (/^(◎|上班|班)$/.test(c)) s = def;
     else if (c !== '' && !isDate(x.raw) && parseShift_(c)) s = parseShift_(c);
     else if (c === '') s = res.restMode ? def : null;
-    else if (!res.restMode && !/^(休|休假|例|例假|病假|事假|補休|特休|曠職|x|X|-|／|\/|○|△|◇|╳|▲|★|V|v)$/.test(c)) { res.bad.push(r.name + ' ' + x.d + ' 日'); return; }
+    else if (!res.restMode && !/^(休|休假|例|例假|病假|事假|補休|調休|特休|曠職|x|X|-|／|\/|○|△|◇|╳|▲|★|V|v)$/.test(c)) { res.bad.push(r.name + ' ' + x.d + ' 日'); return; }
     if (s) (res.map[r.name] = res.map[r.name] || {})[month + '-' + ('0' + x.d).slice(-2)] = s;
   }); });
   return res;
@@ -225,6 +227,7 @@ function handle_(q) {
   else if (a === 'out') r = punchOut_(emp);
   else if (a === 'fix') r = fix_(emp, q);
   else if (a === 'leave') r = leave_(emp, q);
+  else if (a === 'swap') r = swap_(emp, q);
   else return { ok: false, msg: '不認得的動作' };
   if (!r.ok) return r;
   var st = status_(emp, q.month);
@@ -361,6 +364,7 @@ function status_(emp, month) {
     leaves: leaves.filter(function (r) { return r['日期'].slice(0, 7) === month || r['日期'] >= today; }).map(pub_),
     leaveTypes: leaveTypes_().list, hasSched: scToday.found, shift: (scToday.map[name] || {})[today] || null,
     adjs: rows_('調整').filter(function (r) { return r['姓名'] === name && r['月份'] === month; }).map(pub_),
+    swaps: rowsIf_('調休').filter(function (r) { return r['姓名'] === name && (r['上班日改休'] >= today || r['休假日改上班'] >= today || r['狀態'] === '待核'); }).map(pub_),
     sum: summarize_(month, [emp], punches, leaves, conf_(), today, month === today.slice(0, 7) ? scToday : sched_(month), rows_('調整'))[0]
   };
 }
@@ -381,12 +385,14 @@ function adminMonth_(q) {
     log: rows_('修改紀錄').slice(-60).reverse().map(pub_),
     pendingPunch: punches.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     pendingLeave: leaves.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
+    pendingSwap: rowsIf_('調休').filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     recs: punches.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_),
     leaves: leaves.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_)
   };
 }
 
 function adminReview_(q) {
+  if (q.kind === 'swap') return adminSwap_(q);
   var sheet = q.kind === 'leave' ? '請假' : '打卡';
   var rec = rows_(sheet).filter(function (r) { return r['編號'] === String(q.id); })[0];
   if (!rec) return { ok: false, msg: '找不到這筆紀錄' };
@@ -483,12 +489,74 @@ function notifyAdmins_(text) {
 function pendingText_() {
   var pp = rows_('打卡').filter(function (r) { return r['狀態'] === '待核'; });
   var pl = rows_('請假').filter(function (r) { return r['狀態'] === '待核'; });
-  if (!pp.length && !pl.length) return '目前沒有待核准的補登或請假';
-  var out = ['待核准：補登 ' + pp.length + ' 筆、請假 ' + pl.length + ' 筆'];
+  var ps = rowsIf_('調休').filter(function (r) { return r['狀態'] === '待核'; });
+  if (!pp.length && !pl.length && !ps.length) return '目前沒有待核准的補登、請假或調休';
+  var out = ['待核准：補登 ' + pp.length + ' 筆、請假 ' + pl.length + ' 筆、調休 ' + ps.length + ' 筆'];
+  ps.slice(0, 10).forEach(function (r) { out.push('・' + r['姓名'] + ' 調休 ' + swapShow_(r) + (r['原因'] ? '（' + r['原因'] + '）' : '')); });
   pp.slice(0, 10).forEach(function (r) { out.push('・' + r['姓名'] + ' 補登 ' + pShow_(r).replace('（待核）', '') + (r['補登原因'] ? '（' + r['補登原因'] + '）' : '')); });
   pl.slice(0, 10).forEach(function (r) { out.push('・' + r['姓名'] + ' 請假 ' + r['日期'] + ' ' + r['假別'] + ' ' + r['天數'] + ' 天' + (r['原因'] ? '（' + r['原因'] + '）' : '')); });
   if (pp.length > 10 || pl.length > 10) out.push('…其餘請到主管入口查看');
   return out.join('\n');
+}
+
+function rowsIf_(name) { return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name) ? rows_(name) : []; }
+function wdOf_(d) { return '日一二三四五六'.charAt(new Date(d + 'T00:00:00Z').getUTCDay()); }
+function swapShow_(r) { return r['上班日改休'].slice(5) + '（' + wdOf_(r['上班日改休']) + '）改休，' + r['休假日改上班'].slice(5) + '（' + wdOf_(r['休假日改上班']) + '）改上班 ' + r['班別']; }
+
+// ===== 調休：員工把一天班和一天休假對調，主管核准後自動改「班表 YYYY-MM」 =====
+function swap_(emp, q) {
+  var today = now_().slice(0, 10), name = emp['姓名'];
+  var off = String(q.off || ''), on = String(q.on || ''), reason = String(q.reason || '').trim().slice(0, 200);
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName('調休')) return { ok: false, msg: '系統還沒開通調休，請主管執行一次 setup' };
+  if (!RE_D.test(off) || !RE_D.test(on)) return { ok: false, msg: '請選「改休的上班日」和「改上班的休假日」' };
+  if (off === on) return { ok: false, msg: '兩個日期不能一樣' };
+  if (off < today || on < today) return { ok: false, msg: '只能調今天以後的班' };
+  var a = sched_(off.slice(0, 7)), b = on.slice(0, 7) === off.slice(0, 7) ? a : sched_(on.slice(0, 7));
+  if (!a.found || !b.found) return { ok: false, msg: '那個月還沒有班表，請主管先排班' };
+  var sh = (a.map[name] || {})[off];
+  if (!sh) return { ok: false, msg: off.slice(5) + ' 你沒有排班，不用調休' };
+  if ((b.map[name] || {})[on]) return { ok: false, msg: on.slice(5) + ' 你本來就有班' };
+  if (!(b.pos[name] || {})[on]) return { ok: false, msg: '班表上找不到你 ' + on.slice(5) + ' 這一天' };
+  var busy = rows_('調休').some(function (r) { return r['姓名'] === name && r['狀態'] === '待核' && [r['上班日改休'], r['休假日改上班']].some(function (d) { return d === off || d === on; }); });
+  if (busy) return { ok: false, msg: '這兩天已經有待核的調休了' };
+  var rec = { '編號': id_(), '姓名': name, '上班日改休': off, '休假日改上班': on, '班別': sh['in'] + '-' + sh['out'], '原因': reason, '狀態': '待核', '送出時間': now_() };
+  append_('調休', rec);
+  notifyAdmins_(name + ' 申請調休：' + swapShow_(rec) + (reason ? '（' + reason + '）' : ''));
+  return { ok: true, msg: '已送出調休申請，等主管核准' };
+}
+
+function adminSwap_(q) {
+  var rec = rowsIf_('調休').filter(function (r) { return r['編號'] === String(q.id); })[0];
+  if (!rec || rec['狀態'] !== '待核') return { ok: false, msg: '找不到這筆待核的調休' };
+  var name = rec['姓名'], off = rec['上班日改休'], on = rec['休假日改上班'], sh;
+  if (q.approve) {
+    var a = sched_(off.slice(0, 7)), b = on.slice(0, 7) === off.slice(0, 7) ? a : sched_(on.slice(0, 7));
+    sh = (a.map[name] || {})[off];
+    var pa = (a.pos[name] || {})[off], pb = (b.pos[name] || {})[on];
+    if (!sh || !pa) return { ok: false, msg: '班表已經改過：' + off.slice(5) + ' 已經不是上班日。請駁回，讓員工重新申請' };
+    if ((b.map[name] || {})[on] || !pb) return { ok: false, msg: '班表已經改過：' + on.slice(5) + ' 已經有班或找不到。請駁回，讓員工重新申請' };
+    schedSheet_(off.slice(0, 7)).getRange(pa.r, pa.c).setNumberFormat('@').setValue('調休');
+    schedSheet_(on.slice(0, 7)).getRange(pb.r, pb.c).setNumberFormat('@').setValue(sh['in'] + '-' + sh['out']);
+  }
+  update_('調休', rec._row, { '狀態': q.approve ? '已核准' : '已駁回' });
+  append_('修改紀錄', { '時間': now_(), '對象': name, '類別': '調休', '動作': q.approve ? '核准' : '駁回', '修改前': off + ' 上班、' + on + ' 休',
+    '修改後': q.approve ? off + ' 休、' + on + ' 上班 ' + sh['in'] + '–' + sh['out'] : '', '原因': '審核', '主管': q._admin || '' });
+  try { // 用 LINE 告訴員工結果
+    var conf = conf_(), emp = rows_('員工').filter(function (e) { return e['姓名'] === name; })[0];
+    if (conf['LINE權杖'] && emp && emp['LINE']) linePost_('push', { to: emp['LINE'], messages: [lineMsg_(name + '，你的調休（' + swapShow_(rec) + '）' + (q.approve ? '已核准，班表已更新。' : '被駁回了，班表不變。'))] }, conf);
+  } catch (err) {}
+  var r = adminMonth_(q);
+  r.msg = q.approve ? '已核准調休，班表已更新' : '已駁回調休';
+  return r;
+}
+// LINE 的日期：12/10、12-10 或 2026-12-10；沒寫年份時取今天以後最近的那一天
+function lineDate_(s) {
+  var m = String(s).match(/^(?:(\d{4})[\/\-.])?(\d{1,2})[\/\-.](\d{1,2})$/);
+  if (!m) return '';
+  var today = now_().slice(0, 10), y = m[1] ? Number(m[1]) : Number(today.slice(0, 4));
+  var d = y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  if (!m[1] && d < today) d = (y + 1) + d.slice(4);
+  return RE_D.test(d) ? d : '';
 }
 
 function empOk_(n) { return rows_('員工').some(function (e) { return e['姓名'] === n; }); }
@@ -712,9 +780,16 @@ function lineText_(uid, t, direct, conf) {
     }
     return out.join('\n');
   }
+  else if ((m = t.match(/^調休\s+(\S+?)\s*(?:換|→|->|\s)\s*(\S+?)(?:\s+(.+))?$/))) {
+    var so = lineDate_(m[1]), sn = lineDate_(m[2]);
+    if (!so || !sn) return '調休格式：調休 改休的上班日 改上班的休假日\n例如：調休 12/10 12/12';
+    r = swap_(emp, { off: so, on: sn, reason: m[3] || 'LINE 申請' });
+    if (r.ok) return emp['姓名'] + '：已送出調休申請（' + so.slice(5) + ' 改休、' + sn.slice(5) + ' 改上班），等主管核准';
+  }
+  else if (/^調休/.test(t)) return '調休格式：調休 改休的上班日 改上班的休假日\n例如：調休 12/10 12/12';
   else if (/^(本月|查詢|狀態)$/.test(t)) r = { ok: true, msg: '' };
   else if (!direct) return ''; // 群組裡的一般聊天不回應
-  else return '可以傳：上班、下班、本月、班表、補下班 16:30、取消綁定' + (adm ? '、待核' : '') + '\n請假或其他補登請到打卡頁：\n' + page;
+  else return '可以傳：上班、下班、本月、班表、補下班 16:30、調休 12/10 12/12、取消綁定' + (adm ? '、待核' : '') + '\n請假或其他補登請到打卡頁：\n' + page;
   if (!r.ok) return emp['姓名'] + '：' + r.msg + (r.code === 'no_in' ? '\n' + page : '');
   var st = status_(emp), s = st.sum, lines = [emp['姓名'] + (r.msg ? '：' + r.msg : ' ' + Number(st.month.slice(5)) + ' 月')];
   if (!r.msg) {

@@ -151,6 +151,13 @@ function renderMe() {
     <div class="rec"><b>${md(r['日期'])}（${wd(r['日期'])}）</b> ${esc(r['假別'])} ${esc(r['天數'])} 天 ${chip(r['狀態'])}
     ${r['原因'] ? `<div class="why">${esc(r['原因'])}</div>` : ''}</div>`).join('');
 
+  const sw = s.swaps || [];
+  $('swCard').hidden = !sw.length;
+  $('sws').innerHTML = sw.slice().sort((a, b) => (b['送出時間'] > a['送出時間'] ? 1 : -1)).map(r => `
+    <div class="rec"><b>${md(r['上班日改休'])}（${wd(r['上班日改休'])}）改休</b>，${md(r['休假日改上班'])}（${wd(r['休假日改上班'])}）改上班 ${esc(r['班別'])} ${chip(r['狀態'])}
+    ${r['原因'] ? `<div class="why">${esc(r['原因'])}</div>` : ''}</div>`).join('');
+  for (const id of ['swOff', 'swOn']) $(id).min = s.today;
+
   const lt = $('lvType'), keep = lt.value;
   lt.innerHTML = (s.leaveTypes || []).map(t => `<option${t === keep ? ' selected' : ''}>${esc(t)}</option>`).join('');
   for (const id of ['fixDate', 'lvFrom', 'lvTo']) if (!$(id).value) $(id).value = s.today;
@@ -196,6 +203,13 @@ async function sendLeave() {
   if (r && r.ok) { ST = r; $('lvReason').value = ''; $('leaveBox').open = false; renderMe(); }
 }
 
+async function sendSwap() {
+  const off = $('swOff').value, on = $('swOn').value;
+  if (!off || !on) return say('請選兩個日期', false);
+  const r = await call({ action: 'swap', name: P.name, pin: P.pin, off, on, reason: $('swReason').value, month: ST && ST.month }, $('swSend'));
+  if (r && r.ok) { ST = r; $('swOff').value = $('swOn').value = $('swReason').value = ''; $('swapBox').open = false; renderMe(); }
+}
+
 /* ---------- 主管畫面 ---------- */
 async function adminLoad(extra, btn) {
   const r = await call(Object.assign({ action: 'admin_month', adminPin, month: AD ? AD.month : undefined }, extra || {}), btn);
@@ -231,7 +245,17 @@ function renderAdmin() {
         <button class="danger" data-rev="leave" data-id="${esc(r['編號'])}">駁回</button>
       </div>
     </div>`).join('');
-  $('pending').innerHTML = (pp + pl) || '<div class="note">目前沒有待核准的補登或請假</div>';
+  const ps = (AD.pendingSwap || []).map(r => `
+    <div class="rec">
+      <b>${esc(r['姓名'])}</b>　調休：${md(r['上班日改休'])}（${wd(r['上班日改休'])}）改休，${md(r['休假日改上班'])}（${wd(r['休假日改上班'])}）改上班 ${esc(r['班別'])}
+      ${r['原因'] ? `<div class="why">原因：${esc(r['原因'])}</div>` : ''}
+      <div class="note">核准後會自動改班表。</div>
+      <div class="btns">
+        <button class="primary" data-rev="swap" data-id="${esc(r['編號'])}" data-ok="1">核准</button>
+        <button class="danger" data-rev="swap" data-id="${esc(r['編號'])}">駁回</button>
+      </div>
+    </div>`).join('');
+  $('pending').innerHTML = (pp + pl + ps) || '<div class="note">目前沒有待核准的補登、請假或調休</div>';
 
   $('schedNote').textContent = AD.schedNote || '';
   $('sumTable').innerHTML = '<tr><th>姓名</th><th>計薪</th><th>排班天</th><th>出勤天</th><th>缺勤</th><th>正常時數</th><th>加班時數</th><th>請假</th><th>特休剩</th><th>加扣款</th><th>薪資試算</th><th style="text-align:left">要注意</th></tr>' +
@@ -401,6 +425,7 @@ $('logout').addEventListener('click', () => { if (!confirm('確定要登出嗎�
 $('punchBtn').addEventListener('click', punch);
 $('fixSend').addEventListener('click', sendFix);
 $('lvSend').addEventListener('click', sendLeave);
+$('swSend').addEventListener('click', sendSwap);
 $('lvFrom').addEventListener('change', () => { if ($('lvTo').value < $('lvFrom').value) $('lvTo').value = $('lvFrom').value; });
 $('meMonth').addEventListener('change', e => { if (e.target.value) refresh(e.target.value); });
 $('missing').addEventListener('click', e => { const b = e.target.closest('[data-miss]'); if (b) sendMissing(b); });
