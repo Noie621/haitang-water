@@ -131,7 +131,7 @@ function renderMe() {
     ${m.pendingMin ? `<div class="row"><span class="k">待核准工時</span><span class="v c-wait">${dur(m.pendingMin)}</span></div>` : ''}
     <div class="row"><span class="k">薪資試算</span><span class="v">${money(m.pay)}</span></div>
     <div class="row"><span class="k">本月請假</span><span class="v">${esc(lv)}</span></div>
-    <div class="row"><span class="k">特休</span><span class="v">已用 ${m.annualUsed} 天，剩 ${m.annualLeft} 天</span></div>
+    <div class="row"><span class="k">特休</span><span class="v">已用 ${m.annualUsed} 天，剩 ${m.annualLeft} 天<span class="note">（${esc(m.annualTo.slice(0, 10))} 前）</span></span></div>
     ${m.issues.map(i => `<div class="note c-wait">⚠ ${esc(i)}</div>`).join('')}
     <div class="note">薪資為試算，未含勞健保等扣款，實際以主管結算為準。</div>`;
 

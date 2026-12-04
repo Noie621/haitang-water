@@ -2,7 +2,7 @@
 // 安裝方式見「打卡說明.md」。資料全部存在你自己的試算表，這個檔案裡沒有任何密碼。
 
 var HEAD = {
-  '員工': ['姓名', 'PIN', '計薪方式', '金額', '特休天數', '停用', 'LINE'],
+  '員工': ['姓名', 'PIN', '計薪方式', '金額', '特休天數', '停用', 'LINE', '到職日'],
   '打卡': ['編號', '姓名', '日期', '上班', '下班', '來源', '補登原因', '狀態', '送出時間'],
   '請假': ['編號', '姓名', '日期', '假別', '天數', '原因', '狀態', '送出時間'],
   '設定': ['項目', '值', '說明']
@@ -15,6 +15,7 @@ var CONF_DEFAULT = [
   ['計算加班費', '是', '是：平日加班前 2 小時 ×1.34、之後 ×1.67。否：全部照原時薪'],
   ['事假扣薪比例', '1', '月薪人員：每天扣 月薪÷30 × 這個比例'],
   ['病假扣薪比例', '0.5', '月薪人員：每天扣 月薪÷30 × 這個比例'],
+  ['班表預設時間', '9-18', '班表格子只畫 ◎（上班）沒寫時間時，用這個時間來提醒打卡'],
   ['LINE權杖', '', '要用 LINE 打卡才填：LINE 官方帳號 Messaging API 的 Channel access token'],
   ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
   ['LINE下班提醒幾點', '19', '當天沒排班的人：到這個整點還沒打下班卡就用 LINE 提醒。留空就不提醒。有排班的人照班表時間提醒'],
@@ -79,22 +80,42 @@ function parseShift_(c) {
   var f = function (x) { return ('0' + Math.floor(x / 60)).slice(-2) + ':' + ('0' + (x % 60)).slice(-2); };
   return { 'in': f(a), 'out': f(b), a: a, b: b };
 }
+// 兩種排法都看得懂：系統建的簡單表（第一欄姓名、第一列 1～31），或從公司 Excel「員工出勤記錄表」整張貼過來的
+// （有「日期」「星期」「姓名」列，格子畫 ◎上班 ○休假 △病假 ◇事假 ╳曠職）
 function sched_(month) {
   var sh = schedSheet_(month), res = { found: !!sh, map: {}, bad: [] };
   if (!sh) return res;
-  var v = sh.getDataRange().getValues();
-  for (var i = 1; i < v.length; i++) {
-    var name = txt_(v[i][0]);
+  var v = sh.getDataRange().getValues(), hr = 0, nc = 0, i, j;
+  var isDate = function (x) { return Object.prototype.toString.call(x) === '[object Date]'; };
+  var dayOf = function (x) { var n = isDate(x) ? Number(tp_(x).slice(8, 10)) : Number(txt_(x)); return txt_(x) !== '' && n >= 1 && n <= 31 && n === Math.floor(n) ? n : 0; };
+  find: for (i = 0; i < Math.min(v.length, 10); i++) for (j = 0; j < v[i].length; j++) if (txt_(v[i][j]) === '姓名') { hr = i; nc = j; break find; }
+  var dr = 0, best = 0;
+  for (i = 0; i <= hr; i++) { var cnt = 0; for (j = nc + 1; j < v[i].length; j++) if (dayOf(v[i][j])) cnt++; if (cnt > best) { best = cnt; dr = i; } }
+  var def = parseShift_(String(conf_()['班表預設時間'] || '')) || parseShift_('9-18');
+  for (i = hr + 1; i < v.length; i++) {
+    var name = txt_(v[i][nc]);
     if (!name) continue;
-    for (var j = 1; j < v[0].length; j++) {
-      var day = Number(txt_(v[0][j])), raw = v[i][j], c = txt_(raw);
-      if (!(day >= 1 && day <= 31) || c === '' || /^(休|休假|例|例假|x|X|-|／|\/)$/.test(c)) continue;
-      var s = Object.prototype.toString.call(raw) === '[object Date]' ? null : parseShift_(c);
+    for (j = nc + 1; j < v[dr].length; j++) {
+      var day = dayOf(v[dr][j]), raw = v[i][j], c = txt_(raw);
+      if (!day || c === '' || /^(休|休假|例|例假|病假|事假|曠職|x|X|-|／|\/|○|△|◇|╳)$/.test(c)) continue;
+      var s = isDate(raw) ? null : /^(◎|上班|班)$/.test(c) ? def : parseShift_(c);
       if (!s) { res.bad.push(name + ' ' + day + ' 日'); continue; }
       (res.map[name] = res.map[name] || {})[month + '-' + ('0' + day).slice(-2)] = s;
     }
   }
   return res;
+}
+
+// 特休：依到職日週年制（勞基法第 38 條，與公司工作規則第 27 條相同）
+function annual_(hire, today) {
+  var m = String(hire || '').match(/(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+  if (!m) return null;
+  var add = function (n) { return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1 + n, Number(m[3]))).toISOString().slice(0, 10); };
+  if (today < add(6)) return { quota: 0, from: add(0), to: add(6) };
+  if (today < add(12)) return { quota: 3, from: add(6), to: add(12) };
+  var n = 1;
+  while (add(12 * (n + 1)) <= today) n++;
+  return { quota: n < 2 ? 7 : n < 3 ? 10 : n < 5 ? 14 : n < 10 ? 15 : Math.min(30, n + 6), from: add(12 * n), to: add(12 * (n + 1)) };
 }
 
 // ===== 進入點 =====
@@ -330,13 +351,13 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
       var n = Math.min(m, std), o = m - n;
       norm += n; ot1 += Math.min(o, 120); ot2 += Math.max(0, o - 120);
     }
-    var lv = {}, annualUsed = 0, lvPending = 0;
+    var lv = {}, annualUsed = 0, lvPending = 0, an = annual_(e['到職日'], today);
     leaves.forEach(function (r) {
       if (r['姓名'] !== name || r['狀態'] === '已駁回') return;
       seen[r['日期']] = true;
       var n = Number(r['天數']) || 0;
       if (r['狀態'] === '待核') { if (r['日期'].slice(0, 7) === month) lvPending += n; return; }
-      if (r['假別'] === '特休' && r['日期'].slice(0, 4) === year) annualUsed += n;
+      if (r['假別'] === '特休' && (an ? r['日期'] >= an.from && r['日期'] < an.to : r['日期'].slice(0, 4) === year)) annualUsed += n;
       if (r['日期'].slice(0, 7) === month) lv[r['假別']] = (lv[r['假別']] || 0) + n;
     });
     var mine = (sc && sc.map[name]) || {}, schedDays = 0;
@@ -355,12 +376,12 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
     } else {
       base = (norm / 60) * hr;
     }
-    var quota = Number(e['特休天數']) || 0;
+    var quota = e['特休天數'] !== '' || !an ? Number(e['特休天數']) || 0 : an.quota; // 有填特休天數就以填的為準
     return {
       name: name, type: monthly ? '月薪' : '時薪', amount: amount, days: days, schedDays: schedDays, absent: absent,
       normMin: norm, ot1Min: ot1, ot2Min: ot2, pendingMin: pendingMin,
       base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), pay: Math.round(base + otPay - deduct),
-      leave: lv, annualQuota: quota, annualUsed: annualUsed, annualLeft: quota - annualUsed, issues: issues
+      leave: lv, annualQuota: quota, annualUsed: annualUsed, annualLeft: quota - annualUsed, annualTo: an ? an.to : year + '-12-31', issues: issues
     };
   });
 }
