@@ -9,7 +9,8 @@ var HEAD = {
 };
 var CONF_DEFAULT = [
   ['管理員PIN', '', '主管查看月結、核准補登用。請改成自己的號碼'],
-  ['每日正常工時', '8', '超過這個時數算加班'],
+  ['加班起算時間', '17:00', '這個時間以後的工時算加班（例如 17:00）。留空就改用「每日正常工時」'],
+  ['每日正常工時', '8', '「加班起算時間」留空時才用：單日工時超過這個時數算加班'],
   ['休息扣除門檻小時', '6', '單日工時超過這個時數才扣休息時間'],
   ['休息扣除分鐘', '0', '午休有給薪所以填 0（不扣）。若改成不給薪，填要扣的分鐘數'],
   ['計算加班費', '是', '是：平日加班前 2 小時 ×1.34、之後 ×1.67。否：全部照原時薪'],
@@ -357,6 +358,7 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
   var brkOver = (Number(conf['休息扣除門檻小時']) || 0) * 60;
   var brk = Number(conf['休息扣除分鐘']) || 0;
   var ot = conf['計算加班費'] !== '否';
+  var cut = String(conf['加班起算時間'] || '').trim().match(/^(\d{1,2})[:：](\d{2})$/);
   var year = month.slice(0, 4);
   return emps.map(function (e) {
     var name = e['姓名'], monthly = e['計薪方式'] === '月薪', amount = Number(e['金額']) || 0;
@@ -368,14 +370,19 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
       if (r['日期'].slice(0, 7) !== month || !r['下班']) { if (r['狀態'] === '待核' && r['日期'].slice(0, 7) === month) pendingCnt++; return; }
       var m = mins_(r['上班'], r['下班']);
       if (r['狀態'] === '待核') { pendingMin += m; pendingCnt++; return; }
-      byDay[r['日期']] = (byDay[r['日期']] || 0) + m;
+      var day = byDay[r['日期']] = byDay[r['日期']] || { m: 0, late: 0 };
+      day.m += m;
+      if (cut) { // 加班起算時間以後的分鐘數
+        var c = r['日期'] + 'T' + ('0' + cut[1]).slice(-2) + ':' + cut[2];
+        if (r['下班'] > c) day.late += mins_(r['上班'] > c ? r['上班'] : c, r['下班']);
+      }
     });
     var norm = 0, ot1 = 0, ot2 = 0, days = 0;
     for (var d in byDay) {
-      var m = byDay[d];
+      var m = byDay[d].m;
       if (brk > 0 && m > brkOver) m = Math.max(0, m - brk);
       days++;
-      var n = Math.min(m, std), o = m - n;
+      var o = cut ? Math.min(byDay[d].late, m) : Math.max(0, m - std), n = m - o;
       norm += n; ot1 += Math.min(o, 120); ot2 += Math.max(0, o - 120);
     }
     var lv = {}, annualUsed = 0, lvPending = 0, an = annual_(e['到職日'], today);
