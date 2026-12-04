@@ -61,6 +61,10 @@ input[type=checkbox]{width:auto}
 .hazard.minor{border-color:var(--warn);background:var(--warn-bg)}
 a{color:var(--brand)}
 
+.punchbar{display:block;text-decoration:none;font-weight:700;border-radius:12px;padding:10px 14px;margin:8px 0;border:1px solid var(--line);background:var(--card);color:var(--brand)}
+.punchbar.todo{background:var(--warn-bg);border-color:var(--warn);color:var(--warn)}
+.punchbar.on{background:var(--go-bg);border-color:var(--go);color:var(--go)}
+
 /* ===== 動畫版面 ===== */
 html{scroll-behavior:smooth}
 .overall{position:relative;overflow:hidden;padding:20px 16px 44px;transition:background .6s,border-color .6s,color .6s}
@@ -183,6 +187,7 @@ details.more summary{font-size:14px;color:var(--brand);cursor:pointer}
     <button id="refresh" class="primary">重新整理</button>
   </header>
   <div class="note" id="lastUpdate">尚未更新</div>
+  <a id="punchBar" class="punchbar" href="punch.html">員工打卡 ›</a>
 
   <section id="overall" class="overall lvna" aria-live="polite">
     <div class="beacon" aria-hidden="true"><span class="ring"></span><span class="ring r2"></span><span class="ring r3"></span><span class="core" id="beaconIcon">…</span></div>
@@ -262,6 +267,6 @@ details.more summary{font-size:14px;color:var(--brand);cursor:pointer}
   <p class="note">資料來源：經濟部水利署水資源開放資料（水庫水情資料、水庫每日營運狀況）、中央氣象署氣象資料開放平臺（自動氣象站、雨量站、閃電、天氣特報）。燈號只是輔助，現場仍以帶團教練判斷為準。每 5 分鐘自動更新。</p>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

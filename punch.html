@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>海棠島員工打卡</title>
+<meta name="theme-color" content="#0b5f73">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<style>
+:root{
+  --bg:#f3f6f7; --card:#ffffff; --ink:#14232b; --muted:#5b6b73; --line:#dbe3e6;
+  --go:#1c8a4a; --go-bg:#e3f5ea; --warn:#b26a00; --warn-bg:#fff2d9;
+  --stop:#c62828; --stop-bg:#fde6e6; --na:#6b7780; --na-bg:#eceff1; --brand:#0b5f73;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0f171b; --card:#18242a; --ink:#e8f0f2; --muted:#9aabb3; --line:#2a3a41;
+    --go:#4cd383; --go-bg:#12301f; --warn:#ffb84d; --warn-bg:#3a2a0e;
+    --stop:#ff6b6b; --stop-bg:#3d1616; --na:#9aa6ad; --na-bg:#243035; --brand:#5cc2d6; }
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",sans-serif;font-size:16px;line-height:1.5}
+main{max-width:560px;margin:0 auto;padding:12px 16px calc(32px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:env(safe-area-inset-top)}
+h1{font-size:18px;margin:8px 0;color:var(--brand)}
+h2{font-size:16px;margin:0 0 8px}
+a{color:var(--brand)}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 12px;cursor:pointer}
+button.primary{background:var(--brand);color:#fff;border-color:var(--brand)}
+button.danger{color:var(--stop);border-color:var(--stop)}
+button:disabled{opacity:.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+details.card summary{font-weight:700;cursor:pointer}
+label{display:block;font-size:14px;margin:8px 0}
+input,select{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.note{font-size:13px;color:var(--muted)}
+.row{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px dashed var(--line)}
+.row:last-child{border-bottom:0}
+.row .k{color:var(--muted)} .row .v{font-weight:600;text-align:right}
+.clock{text-align:center}
+.clock .t{font-size:44px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:1px}
+.clock .s{font-weight:700;margin:4px 0 12px}
+.clock button{width:100%;font-size:22px;font-weight:800;padding:18px;border-radius:16px;color:#fff;border:0}
+.clock button.in{background:var(--go)} .clock button.out{background:var(--stop)}
+@media (prefers-color-scheme: dark){ .clock button{color:#0f171b} }
+.alert{border-left:4px solid var(--warn);background:var(--warn-bg);border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.alert b{color:var(--warn)}
+#msg{position:sticky;top:8px;z-index:5;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-weight:700;display:none}
+#msg.ok{display:block;background:var(--go-bg);color:var(--go);border:1px solid var(--go)}
+#msg.bad{display:block;background:var(--stop-bg);color:var(--stop);border:1px solid var(--stop)}
+.chip{font-size:12px;font-weight:700;border-radius:999px;padding:1px 8px;border:1px solid;white-space:nowrap}
+.c-ok{color:var(--go)} .c-wait{color:var(--warn)} .c-no{color:var(--stop)} .c-na{color:var(--na)}
+.rec{padding:6px 0;border-bottom:1px dashed var(--line);font-size:15px}
+.rec:last-child{border-bottom:0}
+.rec .why{font-size:13px;color:var(--muted)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}
+th{color:var(--muted);font-weight:600}
+td.issue{white-space:normal;text-align:left;color:var(--warn);min-width:180px}
+[hidden]{display:none!important}
+.linkbtn{border:0;background:none;padding:0;color:var(--brand);text-decoration:underline;font-weight:700}
+.day{display:grid;grid-template-columns:5.2em minmax(0,1fr) auto;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line);align-items:start}
+.day:last-child{border-bottom:0}
+.day .d{font-weight:700;line-height:1.3}.day .d small{display:block;font-weight:400;font-size:12px;color:var(--muted)}
+.day.rest .d{color:var(--muted)}
+.day .adds{display:flex;flex-direction:column;gap:4px}
+.item{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin:1px 0;font-size:15px}
+.mini{padding:3px 8px;font-size:13px;border-radius:8px}
+.dead{text-decoration:line-through;color:var(--muted)}
+.editor{border:2px solid var(--brand);border-radius:12px;padding:12px;margin:8px 0;background:var(--bg)}
+.editor h3{margin:0 0 4px;font-size:16px}
+.log{font-size:13px;padding:6px 0;border-bottom:1px dashed var(--line)}
+.log:last-child{border-bottom:0}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">海棠島員工打卡</h1>
+    <a href="./">← 帶團水情</a>
+  </header>
+  <div id="msg" role="status" aria-live="polite"></div>
+
+  <!-- 尚未設定後端 -->
+  <section class="card" id="v-setup" hidden>
+    <h2>尚未連線</h2>
+    <p class="note">請用主管傳給你的「打卡連結」打開這一頁。主管第一次設定，請看專案裡的「打卡說明.md」，把 Apps Script 網址貼在下面。</p>
+    <label>後端網址（https://script.google.com/macros/s/…/exec）
+      <input id="apiUrl" inputmode="url" autocomplete="off">
+    </label>
+    <div class="btns"><button class="primary" id="saveApi">儲存</button></div>
+  </section>
+
+  <!-- 登入 -->
+  <section class="card" id="v-login" hidden>
+    <h2>登入</h2>
+    <label>姓名 <select id="loginName"></select></label>
+    <label>PIN <input id="loginPin" type="password" inputmode="numeric" autocomplete="off"></label>
+    <div class="btns"><button class="primary" id="doLogin">登入</button><button id="toAdmin2">主管入口</button></div>
+    <p class="note">登入後這支手機會記住你，之後打開就能直接打卡。</p>
+  </section>
+
+  <!-- 員工畫面 -->
+  <div id="v-me" hidden>
+    <section class="card clock">
+      <div class="note" id="meName"></div>
+      <div class="t" id="clockT">--:--</div>
+      <div class="s" id="clockS"></div>
+      <button id="punchBtn" class="in">上班打卡</button>
+      <div class="note" style="margin-top:8px">打卡時間以系統時間為準，不是手機時間。</div>
+    </section>
+    <div id="missing"></div>
+    <section class="card" id="sumCard"></section>
+
+    <details class="card" id="fixBox">
+      <summary>忘記打卡？補登</summary>
+      <label>日期 <input type="date" id="fixDate"></label>
+      <div class="two">
+        <label>上班時間 <input type="time" id="fixIn"></label>
+        <label>下班時間 <input type="time" id="fixOut"></label>
+      </div>
+      <label>原因 <input id="fixReason" maxlength="200" placeholder="例如：一早直接帶團下水，忘了打卡"></label>
+      <div class="btns"><button class="primary" id="fixSend">送出補登</button></div>
+      <p class="note">補登要等主管核准才會算進薪資。今天忘了打上班卡：只填上班時間，下班時再照常按「下班打卡」。</p>
+    </details>
+
+    <details class="card" id="leaveBox">
+      <summary>請假</summary>
+      <div class="two">
+        <label>開始日期 <input type="date" id="lvFrom"></label>
+        <label>結束日期 <input type="date" id="lvTo"></label>
+      </div>
+      <div class="two">
+        <label>假別 <select id="lvType"></select></label>
+        <label>每天 <select id="lvDays"><option value="1">一天</option><option value="0.5">半天</option></select></label>
+      </div>
+      <label>原因 <input id="lvReason" maxlength="200"></label>
+      <div class="btns"><button class="primary" id="lvSend">送出請假</button></div>
+    </details>
+
+    <section class="card">
+      <h2>打卡紀錄 <input type="month" id="meMonth" style="width:auto;float:right;padding:2px 6px"></h2>
+      <div id="recs"></div>
+    </section>
+    <section class="card" id="lvCard" hidden><h2>請假紀錄</h2><div id="lvs"></div></section>
+    <div class="btns"><button id="logout">登出</button><button id="toAdmin">主管入口</button></div>
+  </div>
+
+  <!-- 主管畫面 -->
+  <div id="v-admin" hidden>
+    <section class="card" id="adminLogin">
+      <h2>主管入口</h2>
+      <label>管理員 PIN <input id="adminPin" type="password" inputmode="numeric" autocomplete="off"></label>
+      <div class="btns"><button class="primary" id="adminGo">進入</button><button id="adminBack">返回</button></div>
+    </section>
+    <div id="adminBody" hidden>
+      <section class="card">
+        <h2>待核准</h2>
+        <div id="pending"></div>
+      </section>
+      <section class="card">
+        <h2>月結試算 <input type="month" id="adMonth" style="width:auto;float:right;padding:2px 6px"></h2>
+        <div class="note c-wait" id="schedNote" style="clear:both"></div>
+        <div class="scroll"><table id="sumTable"></table></div>
+        <p class="note">試算結果，發薪前請再核對。加班從下午 5 點起算（「設定」的加班起算時間），前 2 小時 ×1.34、之後 ×1.67，未區分是否經主管指派；休息日、國定假日加成與勞健保、所得稅未計入。月薪加班時薪 = 月薪 ÷ 240。月中到職或離職的月薪未按比例折算。</p>
+        <div class="btns">
+          <button id="csvSum">下載月結 CSV</button>
+          <button id="csvRecs">下載打卡明細 CSV</button>
+          <button id="copyLink">複製員工打卡連結</button>
+          <button id="adminOut">離開主管畫面</button>
+        </div>
+      </section>
+      <section class="card" id="fixCard">
+        <h2>逐日明細與修正</h2>
+        <label>員工 <select id="adEmp"></select></label>
+        <p class="note">結算前在這裡把錯的打卡、請假改正，或補上漏掉的。改過的紀錄會標成「主管修改」，員工看得到原因，每一筆修改都記在下面的「修改紀錄」。</p>
+        <div id="editor" class="editor" hidden></div>
+        <div id="detail"></div>
+        <h2 style="margin-top:16px">加扣款（本月）</h2>
+        <div id="adjList"></div>
+        <div class="btns"><button data-act="add-a">＋ 新增加扣款</button></div>
+      </section>
+      <details class="card"><summary>修改紀錄（最近 60 筆）</summary><div id="logList"></div></details>
+    </div>
+  </div>
+</main>
+<script src="punch.js?v=8"></script>
+</body>
+</html>
