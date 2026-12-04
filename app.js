@@ -445,10 +445,11 @@ async function punchReminder() {
     const done = r.recs.some(x => x['日期'] === r.today && x['下班']);
     const miss = r.missing.length ? '有 ' + r.missing.length + ' 天忘了打下班卡' : '';
     if (miss && (r.current || done)) { bar.className = 'punchbar todo'; bar.textContent = '⚠ ' + miss + '，點這裡補登 ›'; }
-    else if (miss) { bar.className = 'punchbar todo'; bar.textContent = '⚠ 今天還沒打上班卡，另' + miss + ' ›'; }
+    else if (miss) { bar.className = 'punchbar todo'; bar.textContent = '⚠ ' + (r.hasSched && !r.shift ? '' : '今天還沒打上班卡，另') + miss + ' ›'; }
     else if (r.current) { bar.className = 'punchbar on'; bar.textContent = '上班中（' + r.current['上班'].slice(11, 16) + ' 打卡），下班記得打卡 ›'; }
     else if (done) { bar.className = 'punchbar'; bar.textContent = '今天已下班打卡 ›'; }
-    else { bar.className = 'punchbar todo'; bar.textContent = '⚠ ' + r.name + '，今天還沒打上班卡，點這裡打卡 ›'; }
+    else if (r.hasSched && !r.shift) { bar.className = 'punchbar'; bar.textContent = '今天沒有排班｜員工打卡 ›'; }
+    else { bar.className = 'punchbar todo'; bar.textContent = '⚠ ' + r.name + '，今天' + (r.shift ? '排 ' + r.shift.in + ' 上班，' : '') + '還沒打上班卡，點這裡打卡 ›'; }
   } catch (e) { /* 連不上就維持一般連結，不顯示猜測的狀態 */ }
 }
 punchReminder();

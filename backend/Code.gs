@@ -17,7 +17,7 @@ var CONF_DEFAULT = [
   ['病假扣薪比例', '0.5', '月薪人員：每天扣 月薪÷30 × 這個比例'],
   ['LINE權杖', '', '要用 LINE 打卡才填：LINE 官方帳號 Messaging API 的 Channel access token'],
   ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
-  ['LINE下班提醒幾點', '19', '到這個整點還沒打下班卡的人，用 LINE 提醒。留空就不提醒'],
+  ['LINE下班提醒幾點', '19', '當天沒排班的人：到這個整點還沒打下班卡就用 LINE 提醒。留空就不提醒。有排班的人照班表時間提醒'],
   ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 回覆裡附的連結']
 ];
 var LEAVE_TYPES = ['特休', '事假', '病假', '公假', '其他'];
@@ -42,9 +42,59 @@ function setup() {
     var v = c[0] === '管理員PIN' ? String(Math.floor(100000 + Math.random() * 900000)) : c[0] === 'LINE網址密鑰' ? Utilities.getUuid().replace(/-/g, '') : c[1];
     conf.appendRow([c[0], v, c[2]]);
   });
-  // 每小時檢查一次要不要發 LINE 下班提醒
-  var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'lineRemind'; });
-  if (!has) ScriptApp.newTrigger('lineRemind').timeBased().everyHours(1).create();
+  // 每 10 分鐘檢查一次要不要發 LINE 打卡提醒
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'lineRemind') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('lineRemind').timeBased().everyMinutes(10).create();
+  var m = now_().slice(0, 7);
+  makeSched_(m); makeSched_(nextMonth_(m));
+}
+
+// 打開試算表時，選單多一個「打卡」
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('打卡').addItem('建立下個月班表', 'menuNextSched').addToUi();
+}
+function menuNextSched() { makeSched_(nextMonth_(now_().slice(0, 7))); }
+
+// ===== 班表：每月一個分頁「班表 2026-12」，第一欄姓名、第一列是 1～31 日，格子填 9-18 或 09:00-17:30，空白或「休」是沒班 =====
+function nextMonth_(m) { var y = Number(m.slice(0, 4)), n = Number(m.slice(5)) + 1; if (n > 12) { n = 1; y++; } return y + '-' + ('0' + n).slice(-2); }
+function schedSheet_(month) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  return ss.getSheetByName('班表 ' + month) || ss.getSheetByName('班表' + month);
+}
+function makeSched_(month) {
+  if (schedSheet_(month)) return;
+  var sh = SpreadsheetApp.getActiveSpreadsheet().insertSheet('班表 ' + month);
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setNumberFormat('@'); // 當文字，不然 9-18 會被變成 9 月 18 日
+  var days = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate(), head = ['姓名'];
+  for (var d = 1; d <= days; d++) head.push(String(d));
+  sh.appendRow(head);
+  activeEmps_().forEach(function (e) { sh.appendRow([e['姓名']]); });
+  sh.setFrozenRows(1);
+}
+function parseShift_(c) {
+  var m = c.replace(/\s/g, '').match(/^(\d{1,2})[:：]?(\d{2})?[-~～–—至到](\d{1,2})[:：]?(\d{2})?$/);
+  if (!m) return null;
+  var a = Number(m[1]) * 60 + Number(m[2] || 0), b = Number(m[3]) * 60 + Number(m[4] || 0);
+  if (a >= b || b > 24 * 60 || Number(m[2] || 0) > 59 || Number(m[4] || 0) > 59) return null;
+  var f = function (x) { return ('0' + Math.floor(x / 60)).slice(-2) + ':' + ('0' + (x % 60)).slice(-2); };
+  return { 'in': f(a), 'out': f(b), a: a, b: b };
+}
+function sched_(month) {
+  var sh = schedSheet_(month), res = { found: !!sh, map: {}, bad: [] };
+  if (!sh) return res;
+  var v = sh.getDataRange().getValues();
+  for (var i = 1; i < v.length; i++) {
+    var name = txt_(v[i][0]);
+    if (!name) continue;
+    for (var j = 1; j < v[0].length; j++) {
+      var day = Number(txt_(v[0][j])), raw = v[i][j], c = txt_(raw);
+      if (!(day >= 1 && day <= 31) || c === '' || /^(休|休假|例|例假|x|X|-|／|\/)$/.test(c)) continue;
+      var s = Object.prototype.toString.call(raw) === '[object Date]' ? null : parseShift_(c);
+      if (!s) { res.bad.push(name + ' ' + day + ' 日'); continue; }
+      (res.map[name] = res.map[name] || {})[month + '-' + ('0' + day).slice(-2)] = s;
+    }
+  }
+  return res;
 }
 
 // ===== 進入點 =====
@@ -208,13 +258,15 @@ function status_(emp, month) {
   var name = emp['姓名'];
   var punches = rows_('打卡').filter(function (r) { return r['姓名'] === name; });
   var leaves = rows_('請假').filter(function (r) { return r['姓名'] === name; });
+  var scToday = sched_(today.slice(0, 7));
   return {
     ok: true, name: name, now: now, today: today, month: month,
     current: punches.filter(function (r) { return r['日期'] === today && r['上班'] && !r['下班'] && r['狀態'] !== '已駁回'; }).map(pub_)[0] || null,
     missing: punches.filter(function (r) { return r['上班'] && !r['下班'] && r['日期'] < today && r['狀態'] !== '已駁回'; }).map(pub_),
     recs: punches.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_),
     leaves: leaves.filter(function (r) { return r['日期'].slice(0, 7) === month || r['日期'] >= today; }).map(pub_),
-    sum: summarize_(month, [emp], punches, leaves, conf_(), today)[0]
+    hasSched: scToday.found, shift: (scToday.map[name] || {})[today] || null,
+    sum: summarize_(month, [emp], punches, leaves, conf_(), today, month === today.slice(0, 7) ? scToday : sched_(month))[0]
   };
 }
 
@@ -223,9 +275,11 @@ function adminMonth_(q) {
   var today = now_().slice(0, 10);
   var month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : today.slice(0, 7);
   var punches = rows_('打卡'), leaves = rows_('請假'), emps = rows_('員工').filter(function (e) { return e['姓名']; });
+  var sc = sched_(month);
   return {
     ok: true, month: month, today: today,
-    sum: summarize_(month, emps, punches, leaves, conf_(), today),
+    schedNote: !sc.found ? '找不到「班表 ' + month + '」分頁，這個月不會檢查缺勤，也不會照班表提醒' : sc.bad.length ? '班表有看不懂的格子（當作沒班）：' + sc.bad.join('、') : '',
+    sum: summarize_(month, emps, punches, leaves, conf_(), today, sc),
     pendingPunch: punches.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     pendingLeave: leaves.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     recs: punches.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_),
@@ -250,7 +304,7 @@ function adminReview_(q) {
 }
 
 // ===== 工時、薪資、休假試算 =====
-function summarize_(month, emps, punches, leaves, conf, today) {
+function summarize_(month, emps, punches, leaves, conf, today, sc) {
   var std = (Number(conf['每日正常工時']) || 8) * 60;
   var brkOver = (Number(conf['休息扣除門檻小時']) || 0) * 60;
   var brk = Number(conf['休息扣除分鐘']) || 0;
@@ -258,9 +312,10 @@ function summarize_(month, emps, punches, leaves, conf, today) {
   var year = month.slice(0, 4);
   return emps.map(function (e) {
     var name = e['姓名'], monthly = e['計薪方式'] === '月薪', amount = Number(e['金額']) || 0;
-    var byDay = {}, pendingMin = 0, issues = [], pendingCnt = 0;
+    var byDay = {}, pendingMin = 0, issues = [], pendingCnt = 0, seen = {}, absent = 0;
     punches.forEach(function (r) {
       if (r['姓名'] !== name || r['狀態'] === '已駁回') return;
+      seen[r['日期']] = true;
       if (r['上班'] && !r['下班'] && r['日期'] < today) issues.push(r['日期'] + ' 沒有下班紀錄');
       if (r['日期'].slice(0, 7) !== month || !r['下班']) { if (r['狀態'] === '待核' && r['日期'].slice(0, 7) === month) pendingCnt++; return; }
       var m = mins_(r['上班'], r['下班']);
@@ -278,10 +333,16 @@ function summarize_(month, emps, punches, leaves, conf, today) {
     var lv = {}, annualUsed = 0, lvPending = 0;
     leaves.forEach(function (r) {
       if (r['姓名'] !== name || r['狀態'] === '已駁回') return;
+      seen[r['日期']] = true;
       var n = Number(r['天數']) || 0;
       if (r['狀態'] === '待核') { if (r['日期'].slice(0, 7) === month) lvPending += n; return; }
       if (r['假別'] === '特休' && r['日期'].slice(0, 4) === year) annualUsed += n;
       if (r['日期'].slice(0, 7) === month) lv[r['假別']] = (lv[r['假別']] || 0) + n;
+    });
+    var mine = (sc && sc.map[name]) || {}, schedDays = 0;
+    Object.keys(mine).sort().forEach(function (d) {
+      schedDays++;
+      if (d < today && !seen[d]) { absent++; issues.push(d.slice(5) + ' 有排班（' + mine[d]['in'] + '–' + mine[d]['out'] + '）但沒有打卡或請假紀錄'); }
     });
     if (pendingCnt) issues.push(pendingCnt + ' 筆補登待核准（未計入薪資）');
     if (lvPending) issues.push(lvPending + ' 天請假待核准');
@@ -296,7 +357,7 @@ function summarize_(month, emps, punches, leaves, conf, today) {
     }
     var quota = Number(e['特休天數']) || 0;
     return {
-      name: name, type: monthly ? '月薪' : '時薪', amount: amount, days: days,
+      name: name, type: monthly ? '月薪' : '時薪', amount: amount, days: days, schedDays: schedDays, absent: absent,
       normMin: norm, ot1Min: ot1, ot2Min: ot2, pendingMin: pendingMin,
       base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), pay: Math.round(base + otPay - deduct),
       leave: lv, annualQuota: quota, annualUsed: annualUsed, annualLeft: quota - annualUsed, issues: issues
@@ -343,9 +404,18 @@ function lineText_(uid, t, direct, conf) {
     r = fix_(emp, { id: miss['編號'], out: miss['日期'] + 'T' + hhmm, reason: 'LINE 補登下班' });
     if (r.ok) r.msg = miss['日期'].slice(5) + ' 下班 ' + hhmm + ' 已送出補登，等主管核准';
   }
+  else if (/^(班表|我的班表)$/.test(t)) {
+    var d0 = now_().slice(0, 10), out = [emp['姓名'] + ' 未來 7 天班表'], cache = {};
+    for (var i = 0; i < 7; i++) {
+      var d = new Date(Date.parse(d0) + i * 86400000).toISOString().slice(0, 10), mo = d.slice(0, 7);
+      var sc = cache[mo] || (cache[mo] = sched_(mo)), sh = (sc.map[emp['姓名']] || {})[d];
+      out.push(d.slice(5) + '（' + '日一二三四五六'.charAt(new Date(d).getUTCDay()) + '）' + (!sc.found ? '尚未排班' : sh ? sh['in'] + '–' + sh['out'] : '休'));
+    }
+    return out.join('\n');
+  }
   else if (/^(本月|查詢|狀態)$/.test(t)) r = { ok: true, msg: '' };
   else if (!direct) return ''; // 群組裡的一般聊天不回應
-  else return '可以傳：上班、下班、本月、補下班 17:30\n請假或其他補登請到打卡頁：\n' + page;
+  else return '可以傳：上班、下班、本月、班表、補下班 17:30\n請假或其他補登請到打卡頁：\n' + page;
   if (!r.ok) return emp['姓名'] + '：' + r.msg + (r.code === 'no_in' ? '\n' + page : '');
   var st = status_(emp), s = st.sum, lines = [emp['姓名'] + (r.msg ? '：' + r.msg : ' ' + Number(st.month.slice(5)) + ' 月')];
   if (!r.msg) {
@@ -364,7 +434,7 @@ function lineLink_(conf) {
   return u;
 }
 function lineMsg_(text) {
-  var q = ['上班', '下班', '本月'].map(function (x) { return { type: 'action', action: { type: 'message', label: x, text: x } }; });
+  var q = ['上班', '下班', '本月', '班表'].map(function (x) { return { type: 'action', action: { type: 'message', label: x, text: x } }; });
   return { type: 'text', text: text.slice(0, 4900), quickReply: { items: q } };
 }
 function linePost_(kind, payload, conf) {
@@ -374,14 +444,33 @@ function linePost_(kind, payload, conf) {
   });
 }
 
-// 由每小時的觸發條件執行：到了設定的整點，提醒還沒打下班卡的人
+// 由每 10 分鐘的觸發條件執行。有排班：上班時間過 10 分鐘還沒打卡、下班時間過 30 分鐘還沒打下班卡，各提醒一次
 function lineRemind() {
-  var conf = conf_(), now = now_(), hour = String(conf['LINE下班提醒幾點'] || '').trim();
-  if (!conf['LINE權杖'] || hour === '' || Number(now.slice(11, 13)) !== Number(hour)) return;
-  var today = now.slice(0, 10), open = {};
-  rows_('打卡').forEach(function (r) { if (r['日期'] === today && r['上班'] && !r['下班'] && r['狀態'] !== '已駁回') open[r['姓名']] = r['上班'].slice(11); });
-  activeEmps_().forEach(function (emp) {
-    if (!emp['LINE'] || !open[emp['姓名']]) return;
-    linePost_('push', { to: emp['LINE'], messages: [lineMsg_(emp['姓名'] + '，你今天 ' + open[emp['姓名']] + ' 上班，還沒打下班卡。下班了請按「下班」；如果早就下班了，明天回覆「補下班 17:30」這樣的格式補登。')] }, conf);
+  var conf = conf_();
+  if (!conf['LINE權杖']) return;
+  var now = now_(), today = now.slice(0, 10), nowMin = Number(now.slice(11, 13)) * 60 + Number(now.slice(14, 16));
+  var hour = String(conf['LINE下班提醒幾點'] || '').trim();
+  var props = PropertiesService.getScriptProperties(), log;
+  try { log = JSON.parse(props.getProperty('remind') || '{}'); } catch (err) { log = {}; }
+  if (log.date !== today) log = { date: today, sent: {} };
+  var sc = sched_(today.slice(0, 7)).map, open = {}, any = {}, off = {};
+  rows_('打卡').forEach(function (r) {
+    if (r['日期'] !== today || r['狀態'] === '已駁回') return;
+    any[r['姓名']] = true;
+    if (r['上班'] && !r['下班']) open[r['姓名']] = r['上班'].slice(11);
   });
+  rows_('請假').forEach(function (r) { if (r['日期'] === today && r['狀態'] !== '已駁回' && Number(r['天數']) >= 1) off[r['姓名']] = true; });
+  activeEmps_().forEach(function (emp) {
+    var n = emp['姓名'], sh = (sc[n] || {})[today], text = '', key = '';
+    if (!emp['LINE']) return;
+    if (sh && !any[n] && !off[n] && nowMin >= sh.a + 10 && nowMin < sh.b) {
+      key = n + '|in'; text = n + '，你今天排 ' + sh['in'] + ' 上班，還沒打上班卡。已經到了請按「上班」；如果早就開始工作了，請到打卡頁補登上班時間：\n' + lineLink_(conf);
+    } else if (open[n] && (sh ? nowMin >= sh.b + 30 : (hour !== '' && nowMin >= Number(hour) * 60))) {
+      key = n + '|out'; text = n + '，你今天 ' + open[n] + ' 上班，還沒打下班卡。下班了請按「下班」；如果早就下班了，明天回覆「補下班 17:30」這樣的格式補登。';
+    }
+    if (!key || log.sent[key]) return;
+    linePost_('push', { to: emp['LINE'], messages: [lineMsg_(text)] }, conf);
+    log.sent[key] = 1;
+  });
+  props.setProperty('remind', JSON.stringify(log));
 }

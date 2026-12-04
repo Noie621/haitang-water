@@ -100,7 +100,7 @@ async function refresh(month) {
 function renderMe() {
   show('me');
   const s = ST, c = s.current;
-  $('meName').textContent = s.name + '　' + md(s.today) + '（' + wd(s.today) + '）';
+  $('meName').textContent = s.name + '　' + md(s.today) + '（' + wd(s.today) + '）' + (s.shift ? '　班表 ' + s.shift.in + '–' + s.shift.out : s.hasSched ? '　今天沒有排班' : '');
   const btn = $('punchBtn');
   if (c) {
     $('clockS').innerHTML = '上班中，' + hm(c['上班']) + ' 開始' + (c['狀態'] === '待核' ? '（補登待核）' : '');
@@ -126,7 +126,7 @@ function renderMe() {
   const isThisMonth = s.month === s.today.slice(0, 7);
   $('sumCard').innerHTML = `
     <h2>${Number(s.month.slice(5))} 月${isThisMonth ? '累計' : '結算'}（${esc(m.type)}）</h2>
-    <div class="row"><span class="k">出勤</span><span class="v">${m.days} 天</span></div>
+    <div class="row"><span class="k">出勤</span><span class="v">${m.days} 天${m.schedDays ? '（本月排班 ' + m.schedDays + ' 天）' : ''}</span></div>
     <div class="row"><span class="k">工時</span><span class="v">${dur(m.normMin + m.ot1Min + m.ot2Min)}${m.ot1Min + m.ot2Min ? '（含加班 ' + dur(m.ot1Min + m.ot2Min) + '）' : ''}</span></div>
     ${m.pendingMin ? `<div class="row"><span class="k">待核准工時</span><span class="v c-wait">${dur(m.pendingMin)}</span></div>` : ''}
     <div class="row"><span class="k">薪資試算</span><span class="v">${money(m.pay)}</span></div>
@@ -227,9 +227,10 @@ function renderAdmin() {
     </div>`).join('');
   $('pending').innerHTML = (pp + pl) || '<div class="note">目前沒有待核准的補登或請假</div>';
 
-  $('sumTable').innerHTML = '<tr><th>姓名</th><th>計薪</th><th>出勤天</th><th>正常時數</th><th>加班時數</th><th>請假</th><th>特休剩</th><th>薪資試算</th><th style="text-align:left">要注意</th></tr>' +
+  $('schedNote').textContent = AD.schedNote || '';
+  $('sumTable').innerHTML = '<tr><th>姓名</th><th>計薪</th><th>排班天</th><th>出勤天</th><th>缺勤</th><th>正常時數</th><th>加班時數</th><th>請假</th><th>特休剩</th><th>薪資試算</th><th style="text-align:left">要注意</th></tr>' +
     AD.sum.map(m => `<tr>
-      <td>${esc(m.name)}</td><td>${esc(m.type)} ${money(m.amount)}</td><td>${m.days}</td>
+      <td>${esc(m.name)}</td><td>${esc(m.type)} ${money(m.amount)}</td><td>${m.schedDays}</td><td>${m.days}</td><td>${m.absent || ''}</td>
       <td>${hrs(m.normMin)}</td><td>${hrs(m.ot1Min + m.ot2Min)}</td>
       <td>${esc(Object.entries(m.leave).map(([k, v]) => k + v).join(' ') || '–')}</td>
       <td>${m.annualLeft}</td><td><b>${money(m.pay)}</b></td>
@@ -286,8 +287,8 @@ $('adMonth').addEventListener('change', e => { if (e.target.value) adminLoad({ m
 $('pending').addEventListener('click', e => { const b = e.target.closest('[data-rev]'); if (b) review(b); });
 $('csvSum').addEventListener('click', () => {
   if (!AD) return;
-  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '薪資試算', '特休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
-    .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.pay,
+  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '薪資試算', '特休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
+    .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.schedDays, m.absent, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.pay,
       m.leave['特休'] || 0, m.leave['事假'] || 0, m.leave['病假'] || 0, m.leave['公假'] || 0, m.leave['其他'] || 0, m.annualLeft, m.issues.join('；')])));
 });
 $('csvRecs').addEventListener('click', () => {
