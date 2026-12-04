@@ -62,7 +62,7 @@ const hrs = (min) => (min / 60).toFixed(2);
 const money = (n) => '$' + Number(n).toLocaleString('en-US');
 function minsBetween(a, b) { return Math.round((Date.parse(b + ':00Z') - Date.parse(a + ':00Z')) / 60000); }
 function chip(s) {
-  const c = s === '正常' || s === '已核准' ? 'c-ok' : s === '待核' ? 'c-wait' : s === '已駁回' ? 'c-no' : 'c-na';
+  const c = s === '正常' || s === '已核准' ? 'c-ok' : s === '待核' ? 'c-wait' : s === '已駁回' || s === '已刪除' ? 'c-no' : 'c-na';
   return `<span class="chip ${c}">${esc(s)}</span>`;
 }
 
@@ -130,6 +130,7 @@ function renderMe() {
     <div class="row"><span class="k">工時</span><span class="v">${dur(m.normMin + m.ot1Min + m.ot2Min)}${m.ot1Min + m.ot2Min ? '（含加班 ' + dur(m.ot1Min + m.ot2Min) + '）' : ''}</span></div>
     ${m.pendingMin ? `<div class="row"><span class="k">待核准工時</span><span class="v c-wait">${dur(m.pendingMin)}</span></div>` : ''}
     <div class="row"><span class="k">薪資試算</span><span class="v">${money(m.pay)}</span></div>
+    ${m.adj ? `<div class="row"><span class="k">加扣款</span><span class="v">${esc(m.adjItems.join('、'))}</span></div>` : ''}
     <div class="row"><span class="k">本月請假</span><span class="v">${esc(lv)}</span></div>
     <div class="row"><span class="k">特休</span><span class="v">已用 ${m.annualUsed} 天，剩 ${m.annualLeft} 天<span class="note">（${esc(m.annualTo.slice(0, 10))} 前）</span></span></div>
     ${m.issues.map(i => `<div class="note c-wait">⚠ ${esc(i)}</div>`).join('')}
@@ -228,14 +229,133 @@ function renderAdmin() {
   $('pending').innerHTML = (pp + pl) || '<div class="note">目前沒有待核准的補登或請假</div>';
 
   $('schedNote').textContent = AD.schedNote || '';
-  $('sumTable').innerHTML = '<tr><th>姓名</th><th>計薪</th><th>排班天</th><th>出勤天</th><th>缺勤</th><th>正常時數</th><th>加班時數</th><th>請假</th><th>特休剩</th><th>薪資試算</th><th style="text-align:left">要注意</th></tr>' +
+  $('sumTable').innerHTML = '<tr><th>姓名</th><th>計薪</th><th>排班天</th><th>出勤天</th><th>缺勤</th><th>正常時數</th><th>加班時數</th><th>請假</th><th>特休剩</th><th>加扣款</th><th>薪資試算</th><th style="text-align:left">要注意</th></tr>' +
     AD.sum.map(m => `<tr>
-      <td>${esc(m.name)}</td><td>${esc(m.type)} ${money(m.amount)}</td><td>${m.schedDays}</td><td>${m.days}</td><td>${m.absent || ''}</td>
+      <td><button class="linkbtn" data-emp="${esc(m.name)}">${esc(m.name)}</button></td><td>${esc(m.type)} ${money(m.amount)}</td><td>${m.schedDays}</td><td>${m.days}</td><td>${m.absent || ''}</td>
       <td>${hrs(m.normMin)}</td><td>${hrs(m.ot1Min + m.ot2Min)}</td>
       <td>${esc(Object.entries(m.leave).map(([k, v]) => k + v).join(' ') || '–')}</td>
-      <td>${m.annualLeft}</td><td><b>${money(m.pay)}</b></td>
+      <td>${m.annualLeft}</td><td>${m.adj ? money(m.adj) : ''}</td><td><b>${money(m.pay)}</b></td>
       <td class="issue">${m.issues.map(esc).join('<br>') || ''}</td></tr>`).join('');
+  renderDetail();
 }
+
+/* ---------- 主管：逐日明細與修正 ---------- */
+let selEmp = '', editing = null;
+const live = (r) => r['狀態'] !== '已駁回' && r['狀態'] !== '已刪除';
+const plusDay = (d) => new Date(Date.parse(d + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+
+function renderDetail() {
+  if (!AD.emps.includes(selEmp)) selEmp = AD.emps[0] || '';
+  $('adEmp').innerHTML = AD.emps.map(n => `<option${n === selEmp ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const mo = AD.month, n = new Date(Date.UTC(+mo.slice(0, 4), +mo.slice(5), 0)).getUTCDate();
+  const sc = (AD.sched || {})[selEmp] || {}, hasSched = Object.keys(AD.sched || {}).length > 0;
+  const recs = AD.recs.filter(r => r['姓名'] === selEmp), lvs = AD.leaves.filter(r => r['姓名'] === selEmp);
+  let html = '';
+  for (let i = 1; i <= n; i++) {
+    const d = mo + '-' + String(i).padStart(2, '0'), sh = sc[d];
+    const pr = recs.filter(r => r['日期'] === d).sort((a, b) => (a['上班'] > b['上班'] ? 1 : -1)), lr = lvs.filter(r => r['日期'] === d);
+    const gone = sh && d < AD.today && !pr.some(live) && !lr.some(live);
+    html += `<div class="day${sh || !hasSched ? '' : ' rest'}">
+      <div class="d">${md(d)}（${wd(d)}）<small>${sh ? '班 ' + sh.in + '–' + sh.out : hasSched ? '休' : ''}</small></div>
+      <div>
+        ${pr.map(r => `<div class="item${live(r) ? '' : ' dead'}">${hm(r['上班'])} – ${r['下班'] ? hm(r['下班']) + (r['下班'].slice(0, 10) > d ? '（隔天）' : '') : '<span class="c-wait">未下班</span>'}
+          ${r['下班'] ? '<span class="note">' + hrs(minsBetween(r['上班'], r['下班'])) + ' 小時</span>' : ''} ${chip(r['狀態'])}
+          ${r['來源'] !== '打卡' ? `<span class="note">${esc(r['來源'])}</span>` : ''}
+          ${live(r) ? `<button class="mini" data-act="edit-p" data-id="${esc(r['編號'])}">修改</button><button class="mini danger" data-act="del-p" data-id="${esc(r['編號'])}">刪除</button>` : ''}</div>`).join('')}
+        ${lr.map(r => `<div class="item${live(r) ? '' : ' dead'}">請${esc(r['假別'])} ${esc(r['天數'])} 天 ${chip(r['狀態'])}
+          ${live(r) ? `<button class="mini" data-act="edit-l" data-id="${esc(r['編號'])}">修改</button><button class="mini danger" data-act="del-l" data-id="${esc(r['編號'])}">刪除</button>` : ''}</div>`).join('')}
+        ${gone ? '<div class="item c-wait">⚠ 有排班但沒有打卡或請假</div>' : ''}
+        ${!pr.length && !lr.length && !gone ? '<span class="note">—</span>' : ''}
+      </div>
+      <div class="adds">${d <= AD.today ? `<button class="mini" data-act="add-p" data-date="${d}">＋打卡</button>` : ''}<button class="mini" data-act="add-l" data-date="${d}">＋請假</button></div>
+    </div>`;
+  }
+  $('detail').innerHTML = html;
+  const adjs = (AD.adjs || []).filter(r => r['姓名'] === selEmp);
+  $('adjList').innerHTML = adjs.length ? adjs.map(r => `<div class="item">${esc(r['項目'])} <b>${money(r['金額'])}</b> ${r['備註'] ? '<span class="note">' + esc(r['備註']) + '</span>' : ''}
+    <button class="mini" data-act="edit-a" data-id="${esc(r['編號'])}">修改</button><button class="mini danger" data-act="del-a" data-id="${esc(r['編號'])}">刪除</button></div>`).join('')
+    : '<div class="note">沒有加扣款。全勤獎金、無事故獎金、三節禮金或扣款都可以加在這裡，會算進薪資試算。</div>';
+  $('logList').innerHTML = (AD.log || []).length ? AD.log.map(r => `<div class="log"><b>${esc(r['時間'].replace('T', ' '))}</b>　${esc(r['對象'])}・${esc(r['類別'])}${esc(r['動作'])}
+    ${r['修改前'] ? `<div>原本：${esc(r['修改前'])}</div>` : ''}${r['修改後'] ? `<div>改成：${esc(r['修改後'])}</div>` : ''}<div class="note">原因：${esc(r['原因'])}</div></div>`).join('')
+    : '<div class="note">還沒有修改紀錄</div>';
+  renderEditor();
+}
+
+function renderEditor() {
+  const box = $('editor');
+  if (!editing) { box.hidden = true; box.innerHTML = ''; return; }
+  const e = editing, r = e.rec || {}, del = e.act.startsWith('del');
+  const why = `<label>修改原因（必填，會記錄下來）<input id="edWhy" maxlength="200" placeholder="例如：教練帶團忘記打卡，依帶團紀錄補登"></label>`;
+  const btns = `<div class="btns"><button class="${del ? 'danger' : 'primary'}" id="edSave">${del ? '確定刪除' : '儲存'}</button><button id="edCancel">取消</button></div>`;
+  let body = '';
+  if (del) {
+    body = `<p>${esc(e.kind === 'p' ? md(r['日期']) + ' ' + hm(r['上班']) + ' – ' + (r['下班'] ? hm(r['下班']) : '未下班') : e.kind === 'l' ? md(r['日期']) + ' 請' + r['假別'] + ' ' + r['天數'] + ' 天' : r['項目'] + ' ' + money(r['金額']))}</p>`;
+  } else if (e.kind === 'p') {
+    const d = r['日期'] || e.date, sh = ((AD.sched || {})[selEmp] || {})[d];
+    const outNext = r['下班'] && r['下班'].slice(0, 10) > r['上班'].slice(0, 10);
+    body = `<label>日期 <input type="date" id="edDate" value="${esc(d)}" max="${esc(AD.today)}"></label>
+      <div class="two"><label>上班 <input type="time" id="edIn" value="${esc(r['上班'] ? hm(r['上班']) : sh ? sh.in : '')}"></label>
+      <label>下班 <input type="time" id="edOut" value="${esc(r['下班'] ? hm(r['下班']) : r['上班'] ? '' : sh ? sh.out : '')}"></label></div>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="edNext" style="width:auto"${outNext ? ' checked' : ''}> 下班是隔天（跨午夜）</label>`;
+  } else if (e.kind === 'l') {
+    const ty = ['特休', '補休', '事假', '病假', '公假', '其他'];
+    body = `<label>日期 <input type="date" id="edDate" value="${esc(r['日期'] || e.date)}"></label>
+      <div class="two"><label>假別 <select id="edType">${ty.map(t => `<option${t === r['假別'] ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>天數 <select id="edDays"><option value="1">一天</option><option value="0.5"${r['天數'] === '0.5' ? ' selected' : ''}>半天</option></select></label></div>`;
+  } else {
+    body = `<div class="two"><label>項目 <input id="edItem" list="adjItems" value="${esc(r['項目'] || '')}" placeholder="全勤獎金"></label>
+      <label>金額（扣款填負數）<input id="edAmt" type="number" step="1" inputmode="numeric" value="${esc(r['金額'] || '')}"></label></div>
+      <datalist id="adjItems"><option>全勤獎金</option><option>無事故獎金</option><option>三節禮金</option><option>帶團津貼</option><option>其他加給</option><option>扣款</option></datalist>
+      <label>備註 <input id="edNote" maxlength="100" value="${esc(r['備註'] || '')}"></label>`;
+  }
+  const title = { p: '打卡', l: '請假', a: '加扣款' }[e.kind];
+  box.innerHTML = `<h3>${esc(selEmp)}・${del ? '刪除' : r['編號'] ? '修改' : '新增'}${title}</h3>${body}${why}${btns}`;
+  box.hidden = false;
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function saveEdit() {
+  const e = editing, r = e.rec || {}, del = e.act.startsWith('del');
+  const body = { adminPin, month: AD.month, reason: $('edWhy').value, id: r['編號'] || '', name: selEmp, del };
+  if (e.kind === 'p') {
+    body.action = 'admin_punch';
+    if (!del) {
+      const d = $('edDate').value, i = $('edIn').value, o = $('edOut').value;
+      if (!d || !i) return say('請填日期和上班時間', false);
+      body.in = d + 'T' + i;
+      body.out = o ? ($('edNext').checked ? plusDay(d) : d) + 'T' + o : '';
+    }
+  } else if (e.kind === 'l') {
+    body.action = 'admin_leave';
+    if (!del) { body.date = $('edDate').value; body.type = $('edType').value; body.days = Number($('edDays').value); }
+  } else {
+    body.action = 'admin_adjust';
+    if (!del) { body.item = $('edItem').value; body.amount = Number($('edAmt').value); body.note = $('edNote').value; }
+  }
+  const res = await call(body, $('edSave'));
+  if (res && res.ok) { AD = res; editing = null; renderAdmin(); }
+  else if (res && res.code === 'auth') { adminPin = ''; $('adminBody').hidden = true; $('adminLogin').hidden = false; }
+}
+
+$('fixCard').addEventListener('click', ev => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  if (b.id === 'edCancel') { editing = null; renderEditor(); return; }
+  if (b.id === 'edSave') { saveEdit(); return; }
+  const act = b.dataset.act;
+  if (!act) return;
+  const kind = act.slice(-1), id = b.dataset.id;
+  const src = kind === 'p' ? AD.recs : kind === 'l' ? AD.leaves : AD.adjs;
+  editing = { act, kind, date: b.dataset.date, rec: id ? src.find(r => r['編號'] === id) : null };
+  renderEditor();
+});
+$('adEmp').addEventListener('change', e => { selEmp = e.target.value; editing = null; renderDetail(); });
+$('sumTable').addEventListener('click', e => {
+  const b = e.target.closest('[data-emp]');
+  if (!b) return;
+  selEmp = b.dataset.emp; editing = null; renderDetail();
+  $('fixCard').scrollIntoView({ behavior: 'smooth' });
+});
 
 async function review(btn) {
   const ok = !!btn.dataset.ok, id = btn.dataset.id, kind = btn.dataset.rev;
@@ -279,7 +399,9 @@ $('lvSend').addEventListener('click', sendLeave);
 $('lvFrom').addEventListener('change', () => { if ($('lvTo').value < $('lvFrom').value) $('lvTo').value = $('lvFrom').value; });
 $('meMonth').addEventListener('change', e => { if (e.target.value) refresh(e.target.value); });
 $('missing').addEventListener('click', e => { const b = e.target.closest('[data-miss]'); if (b) sendMissing(b); });
-$('toAdmin').addEventListener('click', () => { show('admin'); $('adminLogin').hidden = !!adminPin; $('adminBody').hidden = !adminPin; if (adminPin) adminLoad(); });
+function openAdmin() { show('admin'); $('adminLogin').hidden = !!adminPin; $('adminBody').hidden = !adminPin; if (adminPin) adminLoad(); }
+$('toAdmin').addEventListener('click', openAdmin);
+$('toAdmin2').addEventListener('click', openAdmin);
 $('adminBack').addEventListener('click', () => (P.name && P.pin ? (ST ? renderMe() : refresh()) : showLogin()));
 $('adminGo').addEventListener('click', () => { adminPin = $('adminPin').value.trim(); $('adminPin').value = ''; adminLoad(null, $('adminGo')); });
 $('adminOut').addEventListener('click', () => { adminPin = ''; AD = null; $('adminBody').hidden = true; $('adminLogin').hidden = false; P.name && P.pin ? refresh() : showLogin(); });
@@ -287,8 +409,8 @@ $('adMonth').addEventListener('change', e => { if (e.target.value) adminLoad({ m
 $('pending').addEventListener('click', e => { const b = e.target.closest('[data-rev]'); if (b) review(b); });
 $('csvSum').addEventListener('click', () => {
   if (!AD) return;
-  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '薪資試算', '特休', '補休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
-    .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.schedDays, m.absent, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.pay,
+  csv('payroll_' + AD.month + '.csv', [['姓名', '計薪方式', '金額', '排班天數', '缺勤天數', '出勤天數', '正常時數', '加班時數(前2小時)', '加班時數(之後)', '待核時數', '本薪', '加班費', '請假扣薪', '加扣款', '加扣款明細', '薪資試算', '特休', '補休', '事假', '病假', '公假', '其他', '特休剩餘', '要注意']]
+    .concat(AD.sum.map(m => [m.name, m.type, m.amount, m.schedDays, m.absent, m.days, hrs(m.normMin), hrs(m.ot1Min), hrs(m.ot2Min), hrs(m.pendingMin), m.base, m.otPay, m.deduct, m.adj, m.adjItems.join('；'), m.pay,
       m.leave['特休'] || 0, m.leave['補休'] || 0, m.leave['事假'] || 0, m.leave['病假'] || 0, m.leave['公假'] || 0, m.leave['其他'] || 0, m.annualLeft, m.issues.join('；')])));
 });
 $('csvRecs').addEventListener('click', () => {

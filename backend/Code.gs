@@ -5,7 +5,9 @@ var HEAD = {
   '員工': ['姓名', 'PIN', '計薪方式', '金額', '特休天數', '停用', 'LINE', '到職日'],
   '打卡': ['編號', '姓名', '日期', '上班', '下班', '來源', '補登原因', '狀態', '送出時間'],
   '請假': ['編號', '姓名', '日期', '假別', '天數', '原因', '狀態', '送出時間'],
-  '設定': ['項目', '值', '說明']
+  '設定': ['項目', '值', '說明'],
+  '調整': ['編號', '姓名', '月份', '項目', '金額', '備註', '建立時間'],
+  '修改紀錄': ['時間', '對象', '類別', '動作', '修改前', '修改後', '原因']
 };
 var CONF_DEFAULT = [
   ['管理員PIN', '', '主管查看月結、核准補登用。請改成自己的號碼'],
@@ -174,6 +176,9 @@ function handle_(q) {
     if (!pin || String(q.adminPin || '') !== pin) return { ok: false, code: 'auth', msg: '管理員 PIN 不正確' };
     if (a === 'admin_month') return adminMonth_(q);
     if (a === 'admin_review') return adminReview_(q);
+    if (a === 'admin_punch') return adminFix_(q, adminPunch_);
+    if (a === 'admin_leave') return adminFix_(q, adminLeave_);
+    if (a === 'admin_adjust') return adminFix_(q, adminAdjust_);
     return { ok: false, msg: '不認得的動作' };
   }
   var emp = activeEmps_().filter(function (e) { return e['姓名'] === String(q.name || '') && e['PIN'] !== '' && e['PIN'] === String(q.pin || ''); })[0];
@@ -206,7 +211,8 @@ function rows_(name) {
   for (var i = 1; i < v.length; i++) {
     var o = { _row: i + 1 }, empty = true;
     for (var j = 0; j < h.length; j++) { o[h[j]] = txt_(v[i][j]); if (o[h[j]] !== '') empty = false; }
-    if (name !== '員工' && name !== '設定') o['日期'] = o['日期'].slice(0, 10);
+    if (o['日期'] !== undefined) o['日期'] = o['日期'].slice(0, 10);
+    if (o['月份'] !== undefined) o['月份'] = o['月份'].slice(0, 7);
     if (!empty) res.push(o);
   }
   return res;
@@ -223,11 +229,12 @@ function update_(name, rowNo, o) {
 }
 function conf_() { var c = {}; rows_('設定').forEach(function (r) { c[r['項目']] = r['值']; }); return c; }
 function activeEmps_() { return rows_('員工').filter(function (e) { return e['姓名'] && !e['停用']; }); }
+function live_(r) { return r['狀態'] !== '已駁回' && r['狀態'] !== '已刪除'; } // 駁回、刪除的紀錄不計
 function pub_(r) { var o = {}; for (var k in r) if (k !== '_row') o[k] = r[k]; return o; }
 
 // ===== 員工動作 =====
 function myOpen_(emp, date) {
-  return rows_('打卡').filter(function (r) { return r['姓名'] === emp['姓名'] && r['日期'] === date && r['上班'] && !r['下班'] && r['狀態'] !== '已駁回'; })[0];
+  return rows_('打卡').filter(function (r) { return r['姓名'] === emp['姓名'] && r['日期'] === date && r['上班'] && !r['下班'] && live_(r); })[0];
 }
 
 function punchIn_(emp) {
@@ -251,7 +258,7 @@ function fix_(emp, q) {
   if (!reason) return { ok: false, msg: '請填寫補登原因' };
   if (q.id) {
     var rec = rows_('打卡').filter(function (r) { return r['編號'] === String(q.id) && r['姓名'] === emp['姓名']; })[0];
-    if (!rec || rec['下班'] || rec['狀態'] === '已駁回') return { ok: false, msg: '找不到這筆未下班的紀錄' };
+    if (!rec || rec['下班'] || !live_(rec)) return { ok: false, msg: '找不到這筆未下班的紀錄' };
     if (!RE_DT.test(q.out) || q.out > now) return { ok: false, msg: '下班時間格式不對，或晚於現在' };
     var m = mins_(rec['上班'], q.out);
     if (m <= 0 || m > 24 * 60) return { ok: false, msg: '下班時間要晚於上班時間，且不超過 24 小時' };
@@ -286,7 +293,7 @@ function leave_(emp, q) {
   var n = Math.round((Date.parse(to) - Date.parse(q.date)) / 86400000) + 1;
   if (n > 31) return { ok: false, msg: '一次最多請 31 天' };
   if (n > 1 && days !== 1) return { ok: false, msg: '連續多天請假只能每天請一天' };
-  var mine = rows_('請假').filter(function (r) { return r['姓名'] === emp['姓名'] && r['狀態'] !== '已駁回'; });
+  var mine = rows_('請假').filter(function (r) { return r['姓名'] === emp['姓名'] && live_(r); });
   for (var i = 0; i < n; i++) {
     var d = new Date(Date.parse(q.date) + i * 86400000).toISOString().slice(0, 10);
     var used = 0;
@@ -309,12 +316,13 @@ function status_(emp, month) {
   var scToday = sched_(today.slice(0, 7));
   return {
     ok: true, name: name, now: now, today: today, month: month,
-    current: punches.filter(function (r) { return r['日期'] === today && r['上班'] && !r['下班'] && r['狀態'] !== '已駁回'; }).map(pub_)[0] || null,
-    missing: punches.filter(function (r) { return r['上班'] && !r['下班'] && r['日期'] < today && r['狀態'] !== '已駁回'; }).map(pub_),
+    current: punches.filter(function (r) { return r['日期'] === today && r['上班'] && !r['下班'] && live_(r); }).map(pub_)[0] || null,
+    missing: punches.filter(function (r) { return r['上班'] && !r['下班'] && r['日期'] < today && live_(r); }).map(pub_),
     recs: punches.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_),
     leaves: leaves.filter(function (r) { return r['日期'].slice(0, 7) === month || r['日期'] >= today; }).map(pub_),
     hasSched: scToday.found, shift: (scToday.map[name] || {})[today] || null,
-    sum: summarize_(month, [emp], punches, leaves, conf_(), today, month === today.slice(0, 7) ? scToday : sched_(month))[0]
+    adjs: rows_('調整').filter(function (r) { return r['姓名'] === name && r['月份'] === month; }).map(pub_),
+    sum: summarize_(month, [emp], punches, leaves, conf_(), today, month === today.slice(0, 7) ? scToday : sched_(month), rows_('調整'))[0]
   };
 }
 
@@ -323,12 +331,15 @@ function adminMonth_(q) {
   var today = now_().slice(0, 10);
   var month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : today.slice(0, 7);
   var punches = rows_('打卡'), leaves = rows_('請假'), emps = rows_('員工').filter(function (e) { return e['姓名']; });
-  var sc = sched_(month);
+  var sc = sched_(month), adjs = rows_('調整');
   return {
     ok: true, month: month, today: today,
     schedNote: !sc.found ? '找不到「班表 ' + month + '」分頁，這個月不會檢查缺勤，也不會照班表提醒'
       : (sc.restMode ? '班表讀成排休表（空白＝上班，○V△▲★＝休）。' : '班表讀成上班表（有填時間或 ◎＝上班）。') + (sc.bad.length ? '要確認：' + sc.bad.join('、') : ''),
-    sum: summarize_(month, emps, punches, leaves, conf_(), today, sc),
+    sum: summarize_(month, emps, punches, leaves, conf_(), today, sc, adjs),
+    sched: sc.map, emps: emps.map(function (e) { return e['姓名']; }),
+    adjs: adjs.filter(function (r) { return r['月份'] === month; }).map(pub_),
+    log: rows_('修改紀錄').slice(-60).reverse().map(pub_),
     pendingPunch: punches.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     pendingLeave: leaves.filter(function (r) { return r['狀態'] === '待核'; }).map(pub_),
     recs: punches.filter(function (r) { return r['日期'].slice(0, 7) === month; }).map(pub_),
@@ -352,8 +363,89 @@ function adminReview_(q) {
   return r;
 }
 
+// ===== 主管修正：改、補、刪打卡與請假，加扣款。每一筆都寫進「修改紀錄」 =====
+function adminFix_(q, fn) {
+  var reason = String(q.reason || '').trim().slice(0, 200);
+  if (!reason) return { ok: false, msg: '請填修改原因（會留在修改紀錄）' };
+  var r = fn(q, reason, now_());
+  if (!r.ok) return r;
+  append_('修改紀錄', { '時間': now_(), '對象': r.who, '類別': r.kind, '動作': r.act, '修改前': r.before || '', '修改後': r.after || '', '原因': reason });
+  var res = adminMonth_(q);
+  res.msg = r.kind + '已' + r.act;
+  return res;
+}
+function empOk_(n) { return rows_('員工').some(function (e) { return e['姓名'] === n; }); }
+function pShow_(r) { return r['上班'].replace('T', ' ') + ' – ' + (r['下班'] ? r['下班'].slice(11) : '未下班') + '（' + r['狀態'] + '）'; }
+
+function adminPunch_(q, reason, now) {
+  var rec = q.id ? rows_('打卡').filter(function (r) { return r['編號'] === String(q.id); })[0] : null;
+  if (q.id && !rec) return { ok: false, msg: '找不到這筆打卡紀錄' };
+  if (q.del) {
+    update_('打卡', rec._row, { '狀態': '已刪除', '補登原因': '主管刪除：' + reason });
+    return { ok: true, who: rec['姓名'], kind: '打卡', act: '刪除', before: pShow_(rec) };
+  }
+  var name = rec ? rec['姓名'] : String(q.name || '');
+  if (!empOk_(name)) return { ok: false, msg: '找不到這位員工' };
+  if (!RE_DT.test(q.in || '') || (q.out && !RE_DT.test(q.out))) return { ok: false, msg: '時間格式不對' };
+  if (q.in > now || (q.out && q.out > now)) return { ok: false, msg: '不能填未來的時間' };
+  if (q.out) { var m = mins_(q.in, q.out); if (m <= 0 || m > 24 * 60) return { ok: false, msg: '下班要晚於上班，且不超過 24 小時' }; }
+  var o = { '日期': q.in.slice(0, 10), '上班': q.in, '下班': q.out || '', '狀態': '已核准', '補登原因': '主管：' + reason };
+  if (rec) {
+    o['來源'] = '主管修改';
+    update_('打卡', rec._row, o);
+    return { ok: true, who: name, kind: '打卡', act: '修改', before: pShow_(rec), after: pShow_(o) };
+  }
+  o['編號'] = id_(); o['姓名'] = name; o['來源'] = '主管新增'; o['送出時間'] = now;
+  append_('打卡', o);
+  return { ok: true, who: name, kind: '打卡', act: '新增', after: pShow_(o) };
+}
+
+function adminLeave_(q, reason, now) {
+  var all = rows_('請假'), rec = q.id ? all.filter(function (r) { return r['編號'] === String(q.id); })[0] : null;
+  if (q.id && !rec) return { ok: false, msg: '找不到這筆請假紀錄' };
+  var show = function (r) { return r['日期'] + ' ' + r['假別'] + ' ' + r['天數'] + ' 天（' + r['狀態'] + '）'; };
+  if (q.del) {
+    update_('請假', rec._row, { '狀態': '已刪除', '原因': '主管刪除：' + reason });
+    return { ok: true, who: rec['姓名'], kind: '請假', act: '刪除', before: show(rec) };
+  }
+  var name = rec ? rec['姓名'] : String(q.name || ''), days = Number(q.days);
+  if (!empOk_(name)) return { ok: false, msg: '找不到這位員工' };
+  if (!RE_D.test(q.date || '')) return { ok: false, msg: '日期不對' };
+  if (LEAVE_TYPES.indexOf(q.type) < 0) return { ok: false, msg: '請選擇假別' };
+  if (days !== 0.5 && days !== 1) return { ok: false, msg: '只能請半天或一天' };
+  var used = 0;
+  all.forEach(function (r) { if (r['姓名'] === name && r['日期'] === q.date && live_(r) && (!rec || r._row !== rec._row)) used += Number(r['天數']) || 0; });
+  if (used + days > 1) return { ok: false, msg: q.date + ' 已經有請假紀錄了，請改那一筆' };
+  var o = { '日期': q.date, '假別': q.type, '天數': days, '狀態': '已核准', '原因': '主管：' + reason };
+  if (rec) { update_('請假', rec._row, o); return { ok: true, who: name, kind: '請假', act: '修改', before: show(rec), after: show(o) }; }
+  o['編號'] = id_(); o['姓名'] = name; o['送出時間'] = now;
+  append_('請假', o);
+  return { ok: true, who: name, kind: '請假', act: '新增', after: show(o) };
+}
+
+function adminAdjust_(q, reason, now) {
+  var rec = q.id ? rows_('調整').filter(function (r) { return r['編號'] === String(q.id); })[0] : null;
+  if (q.id && !rec) return { ok: false, msg: '找不到這筆加扣款' };
+  var show = function (r) { return r['月份'] + ' ' + r['項目'] + ' ' + r['金額'] + (r['備註'] ? '（' + r['備註'] + '）' : ''); };
+  if (q.del) {
+    var blank = {}; HEAD['調整'].forEach(function (k) { blank[k] = ''; });
+    update_('調整', rec._row, blank);
+    return { ok: true, who: rec['姓名'], kind: '加扣款', act: '刪除', before: show(rec) };
+  }
+  var name = rec ? rec['姓名'] : String(q.name || ''), amt = Number(q.amount), item = String(q.item || '').trim().slice(0, 40);
+  if (!empOk_(name)) return { ok: false, msg: '找不到這位員工' };
+  if (!/^\d{4}-\d{2}$/.test(q.month || '')) return { ok: false, msg: '月份不對' };
+  if (!item) return { ok: false, msg: '請填項目，例如：全勤獎金' };
+  if (!isFinite(amt) || amt === 0 || Math.round(amt) !== amt) return { ok: false, msg: '金額要是整數，扣款請填負數' };
+  var o = { '姓名': name, '月份': q.month, '項目': item, '金額': amt, '備註': String(q.note || '').trim().slice(0, 100) };
+  if (rec) { update_('調整', rec._row, o); return { ok: true, who: name, kind: '加扣款', act: '修改', before: show(rec), after: show(o) }; }
+  o['編號'] = id_(); o['建立時間'] = now;
+  append_('調整', o);
+  return { ok: true, who: name, kind: '加扣款', act: '新增', after: show(o) };
+}
+
 // ===== 工時、薪資、休假試算 =====
-function summarize_(month, emps, punches, leaves, conf, today, sc) {
+function summarize_(month, emps, punches, leaves, conf, today, sc, adjs) {
   var std = (Number(conf['每日正常工時']) || 8) * 60;
   var brkOver = (Number(conf['休息扣除門檻小時']) || 0) * 60;
   var brk = Number(conf['休息扣除分鐘']) || 0;
@@ -364,7 +456,7 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
     var name = e['姓名'], monthly = e['計薪方式'] === '月薪', amount = Number(e['金額']) || 0;
     var byDay = {}, pendingMin = 0, issues = [], pendingCnt = 0, seen = {}, absent = 0;
     punches.forEach(function (r) {
-      if (r['姓名'] !== name || r['狀態'] === '已駁回') return;
+      if (r['姓名'] !== name || !live_(r)) return;
       seen[r['日期']] = true;
       if (r['上班'] && !r['下班'] && r['日期'] < today) issues.push(r['日期'] + ' 沒有下班紀錄');
       if (r['日期'].slice(0, 7) !== month || !r['下班']) { if (r['狀態'] === '待核' && r['日期'].slice(0, 7) === month) pendingCnt++; return; }
@@ -387,7 +479,7 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
     }
     var lv = {}, annualUsed = 0, lvPending = 0, an = annual_(e['到職日'], today);
     leaves.forEach(function (r) {
-      if (r['姓名'] !== name || r['狀態'] === '已駁回') return;
+      if (r['姓名'] !== name || !live_(r)) return;
       seen[r['日期']] = true;
       var n = Number(r['天數']) || 0;
       if (r['狀態'] === '待核') { if (r['日期'].slice(0, 7) === month) lvPending += n; return; }
@@ -410,11 +502,13 @@ function summarize_(month, emps, punches, leaves, conf, today, sc) {
     } else {
       base = (norm / 60) * hr;
     }
+    var adj = 0, adjItems = [];
+    (adjs || []).forEach(function (r) { if (r['姓名'] === name && r['月份'] === month) { adj += Number(r['金額']) || 0; adjItems.push(r['項目'] + ' ' + r['金額']); } });
     var quota = e['特休天數'] !== '' || !an ? Number(e['特休天數']) || 0 : an.quota; // 有填特休天數就以填的為準
     return {
       name: name, type: monthly ? '月薪' : '時薪', amount: amount, days: days, schedDays: schedDays, absent: absent,
       normMin: norm, ot1Min: ot1, ot2Min: ot2, pendingMin: pendingMin,
-      base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), pay: Math.round(base + otPay - deduct),
+      base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), adj: adj, adjItems: adjItems, pay: Math.round(base + otPay - deduct) + adj,
       leave: lv, annualQuota: quota, annualUsed: annualUsed, annualLeft: quota - annualUsed, annualTo: an ? an.to : year + '-12-31', issues: issues
     };
   });
@@ -510,11 +604,11 @@ function lineRemind() {
   if (log.date !== today) log = { date: today, sent: {} };
   var sc = sched_(today.slice(0, 7)).map, open = {}, any = {}, off = {};
   rows_('打卡').forEach(function (r) {
-    if (r['日期'] !== today || r['狀態'] === '已駁回') return;
+    if (r['日期'] !== today || !live_(r)) return;
     any[r['姓名']] = true;
     if (r['上班'] && !r['下班']) open[r['姓名']] = r['上班'].slice(11);
   });
-  rows_('請假').forEach(function (r) { if (r['日期'] === today && r['狀態'] !== '已駁回' && Number(r['天數']) >= 1) off[r['姓名']] = true; });
+  rows_('請假').forEach(function (r) { if (r['日期'] === today && live_(r) && Number(r['天數']) >= 1) off[r['姓名']] = true; });
   activeEmps_().forEach(function (emp) {
     var n = emp['姓名'], sh = (sc[n] || {})[today], text = '', key = '';
     if (!emp['LINE']) return;
