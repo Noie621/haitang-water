@@ -9,6 +9,8 @@ const CWA_FILE = 'https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/';
 const COUNTY = '苗栗縣';
 const REFRESH_MS = 5 * 60 * 1000;
 const STALE_MIN = 90; // 觀測資料超過這麼久沒更新，就提醒資料過舊
+// 超過這麼久沒更新的資料，不能拿來亮綠燈（改顯示「資料不明」）。天氣站每 10 分鐘、閃電每 5 分鐘更新；水庫水位約每小時
+const MAX_AGE_MIN = { 'card-water': 180, 'card-weather': 30, 'card-lightning': 60 };
 
 const DEFAULTS = {
   cwaKey: '',
@@ -96,9 +98,9 @@ function renderCard(id, title, res) {
     el.innerHTML = `<h2>${title}${chip(null)}</h2><div class="viz nodata"><span class="nd-icon">⁇</span><b>資料暫時無法取得</b></div><div class="note">${esc(res.error)}</div>`;
     return;
   }
-  el.className = 'card c' + res.level;
-  el.innerHTML = `<h2>${title}${chip(res.level)}</h2>${res.viz || ''}<details class="more"><summary>詳細數據與資料時間</summary>${res.html}</details>` +
-    (res.reasons.length ? `<div class="reason">${res.reasons.map(esc).join('<br>')}</div>` : '');
+  el.className = res.unknown ? 'card cna' : 'card c' + res.level;
+  el.innerHTML = `<h2>${title}${res.unknown ? '<span class="chip lvna">資料不明</span>' : chip(res.level)}</h2>${res.viz || ''}<details class="more"><summary>詳細數據與資料時間</summary>${res.html}</details>` +
+    (res.reasons.length || res.unknown ? `<div class="reason">${[res.unknown, ...res.reasons].filter(Boolean).map(esc).join('<br>')}</div>` : '');
 }
 const WAVE_SVG = '<svg class="wave" viewBox="0 0 400 20" preserveAspectRatio="none" aria-hidden="true"><path d="M0 10 Q25 0 50 10 T100 10 T150 10 T200 10 T250 10 T300 10 T350 10 T400 10 V20 H0Z"/></svg>';
 function trendText(diff) {
@@ -253,7 +255,8 @@ async function loadLightning() {
   const doc = new DOMParser().parseFromString(await kmlFile.async('text'), 'application/xml');
   const strikes = [];
   let latestStrike = null;
-  for (const pm of doc.getElementsByTagName('Placemark')) {
+  const placemarks = doc.getElementsByTagName('Placemark');
+  for (const pm of placemarks) {
     const c = pm.getElementsByTagName('coordinates')[0];
     if (!c) continue;
     const [lon, lat] = c.textContent.trim().split(/[\s,]+/).map(Number);
@@ -303,7 +306,9 @@ async function loadLightning() {
     <div class="rtext">${inStop ? `<b class="t2">⚡ ${S.lightStopKm} 公里內有閃電</b><div>立即上岸！</div>` : inWarn ? `<b class="t1">⚡ ${S.lightWarnKm} 公里內有閃電</b><div>最近 ${near.km.toFixed(1)} 公里</div>` : `<b class="t0">附近沒有閃電</b><div>${near ? '最近一次 ' + near.km.toFixed(0) + ' 公里外' : '全臺 30 分鐘內 0 次'}</div>`}
       <div class="note">紅圈 ${S.lightStopKm} 公里・黃圈 ${S.lightWarnKm} 公里</div></div></div>`;
   const short = inWarn ? `${near.km.toFixed(0)} km 有雷` : '無閃電';
-  return { level, reasons, viz, short, time: rangeEnd, html: rows(list) + (rangeEnd ? timeLine('閃電資料涵蓋到', rangeEnd) + `<div class="time">檔案時段：${fmtTime(rangeStart)} ～ ${fmtTime(rangeEnd)}</div>` : '<div class="time">閃電資料時段：時間不明</div>') + (latestStrike ? timeLine('最新一筆閃電', latestStrike) : '') + (strikes.length === 0 ? '<div class="note">檔案中沒有閃電紀錄＝目前全臺未偵測到閃電</div>' : '') };
+  // 檔案裡有紀錄卻一筆都讀不出來＝格式和程式預期不同，不能當成「沒有閃電」
+  const unreadable = placemarks.length > 0 && strikes.length === 0;
+  return { level, reasons, viz, short, time: rangeEnd, unknown: unreadable && level === 0 ? `閃電檔案有 ${placemarks.length} 筆紀錄但讀不出位置（格式可能改了），請以現場判斷為準` : '', html: rows(list) + (rangeEnd ? timeLine('閃電資料涵蓋到', rangeEnd) + `<div class="time">檔案時段：${fmtTime(rangeStart)} ～ ${fmtTime(rangeEnd)}</div>` : '<div class="time">閃電資料時段：時間不明</div>') + (latestStrike ? timeLine('最新一筆閃電', latestStrike) : '') + (strikes.length === 0 ? '<div class="note">檔案中沒有閃電紀錄＝目前全臺未偵測到閃電</div>' : '') };
 }
 
 /* ---------- 4. 豪大雨等天氣特報（氣象署 W-C0033-001） ---------- */
@@ -350,15 +355,21 @@ async function refresh() {
   const results = await Promise.all(jobs.map(async ([id, title, fn]) => {
     let res;
     try { res = await fn(); } catch (e) { res = { error: e.message || String(e) }; }
+    // 資料過舊或時間不明時，原本會亮綠燈的項目改成「資料不明」；已經是注意／暫停的照舊（寧可保守）
+    const maxAge = MAX_AGE_MIN[id];
+    if (!res.error && !res.unknown && maxAge && res.level === 0) {
+      if (!res.time) res.unknown = '資料時間不明，不能確認是最新狀況，請以現場判斷為準';
+      else if ((Date.now() - res.time) / 60000 > maxAge) res.unknown = `資料已 ${ago(res.time)}更新，超過 ${maxAge} 分鐘，請以現場判斷為準`;
+    }
     renderCard(id, title, res);
     return { id, title, ...res };
   }));
-  $('tiles').innerHTML = results.map(r => `<a class="tile ${r.error ? 'lvna' : LEVEL_CLASS[r.level]}" href="#${r.id}">
+  $('tiles').innerHTML = results.map(r => `<a class="tile ${r.error || r.unknown ? 'lvna' : LEVEL_CLASS[r.level]}" href="#${r.id}">
     <span class="ti">${r.title.split(' ')[0]}</span><span class="tn">${esc(r.title.replace(/^\S+\s/, '').replace('明德水庫', '').replace('／天氣特報', ''))}</span>
-    <span class="tv">${r.error ? '無資料' : esc(r.short || LEVEL_TEXT[r.level])}</span><span class="dot"></span></a>`).join('');
+    <span class="tv">${r.error ? '無資料' : r.unknown ? '資料不明' : esc(r.short || LEVEL_TEXT[r.level])}</span><span class="dot"></span></a>`).join('');
 
   const ok = results.filter(r => !r.error);
-  const missing = results.filter(r => r.error).map(r => r.title.replace(/^\S+\s/, ''));
+  const missing = results.filter(r => r.error || r.unknown).map(r => r.title.replace(/^\S+\s/, ''));
   const el = $('overall');
   if (!ok.length) {
     el.className = 'overall lvna'; $('overallText').textContent = '資料暫時無法取得'; $('beaconIcon').textContent = '?'; $('overallSub').textContent = '請以現場判斷為準';
@@ -366,14 +377,14 @@ async function refresh() {
   } else {
     const worst = Math.max(...ok.map(r => r.level));
     // 有資料抓不到時，不亮綠燈：只有已取得的資料已經顯示注意／暫停才亮色
-    const unsure = missing.length && worst === 0;
+    const unsure = missing.length > 0 && worst === 0;
     el.className = 'overall ' + (unsure ? 'lvna' : LEVEL_CLASS[worst]);
     $('overallText').textContent = unsure ? '資料不完整' : LEVEL_TEXT[worst];
     $('beaconIcon').textContent = unsure ? '?' : ['✓', '!', '✕'][worst];
-    $('overallSub').textContent = unsure ? '請自行確認缺少的項目' : ['狀況良好，可以下水', '留意狀況，隨時準備收團', '立即上岸，暫停水上活動'][worst];
+    $('overallSub').textContent = unsure ? '請自行確認缺少的項目' : ['未觸發停止條件，請教練到岸邊確認後再下水', '留意狀況，隨時準備收團', '立即上岸，暫停水上活動'][worst];
     const why = ok.filter(r => r.level === worst && worst > 0).flatMap(r => r.reasons.filter(x => !x.startsWith('（')));
     $('overallWhy').innerHTML = (why.length ? esc(why.join('；')) : worst === 0 ? '已取得的資料都在門檻內' : '') +
-      (missing.length ? `<br>無法取得：${esc(missing.join('、'))}，請自行確認` : '');
+      (missing.length ? `<br>無法取得或資料不明：${esc(missing.join('、'))}，請自行確認` : '');
     maybeNotify(worst, why);
     lastOverall = worst;
   }
