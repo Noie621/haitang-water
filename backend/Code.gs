@@ -463,7 +463,7 @@ function lineText_(uid, t, direct, conf) {
   }
   else if (/^(本月|查詢|狀態)$/.test(t)) r = { ok: true, msg: '' };
   else if (!direct) return ''; // 群組裡的一般聊天不回應
-  else return '可以傳：上班、下班、本月、班表、補下班 17:30\n請假或其他補登請到打卡頁：\n' + page;
+  else return '可以傳：上班、下班、本月、班表、補下班 16:30\n請假或其他補登請到打卡頁：\n' + page;
   if (!r.ok) return emp['姓名'] + '：' + r.msg + (r.code === 'no_in' ? '\n' + page : '');
   var st = status_(emp), s = st.sum, lines = [emp['姓名'] + (r.msg ? '：' + r.msg : ' ' + Number(st.month.slice(5)) + ' 月')];
   if (!r.msg) {
@@ -472,7 +472,7 @@ function lineText_(uid, t, direct, conf) {
     lines.push('特休剩 ' + s.annualLeft + ' 天');
     lines.push(st.current ? '目前上班中（' + st.current['上班'].slice(11) + ' 起）' : '目前未上班');
   }
-  st.missing.forEach(function (x) { lines.push('⚠ ' + x['日期'].slice(5) + ' 忘了打下班卡（上班 ' + x['上班'].slice(11) + '），請回覆「補下班 17:30」這樣的格式'); });
+  st.missing.forEach(function (x) { lines.push('⚠ ' + x['日期'].slice(5) + ' 忘了打下班卡（上班 ' + x['上班'].slice(11) + '），請回覆「補下班 16:30」這樣的格式'); });
   return lines.join('\n');
 }
 
@@ -514,7 +514,7 @@ function lineRemind() {
     if (sh && !any[n] && !off[n] && nowMin >= sh.a + 10 && nowMin < sh.b) {
       key = n + '|in'; text = n + '，你今天排 ' + sh['in'] + ' 上班，還沒打上班卡。已經到了請按「上班」；如果早就開始工作了，請到打卡頁補登上班時間：\n' + lineLink_(conf);
     } else if (open[n] && (sh ? nowMin >= sh.b + 30 : (hour !== '' && nowMin >= Number(hour) * 60))) {
-      key = n + '|out'; text = n + '，你今天 ' + open[n] + ' 上班，還沒打下班卡。下班了請按「下班」；如果早就下班了，明天回覆「補下班 17:30」這樣的格式補登。';
+      key = n + '|out'; text = n + '，你今天 ' + open[n] + ' 上班，還沒打下班卡。下班了請按「下班」；如果早就下班了，明天回覆「補下班 16:30」這樣的格式補登。';
     }
     if (!key || log.sent[key]) return;
     linePost_('push', { to: emp['LINE'], messages: [lineMsg_(text)] }, conf);
