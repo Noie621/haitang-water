@@ -2,7 +2,7 @@
 // 安裝方式見「打卡說明.md」。資料全部存在你自己的試算表，這個檔案裡沒有任何密碼。
 
 var HEAD = {
-  '員工': ['姓名', 'PIN', '計薪方式', '金額', '特休天數', '停用'],
+  '員工': ['姓名', 'PIN', '計薪方式', '金額', '特休天數', '停用', 'LINE'],
   '打卡': ['編號', '姓名', '日期', '上班', '下班', '來源', '補登原因', '狀態', '送出時間'],
   '請假': ['編號', '姓名', '日期', '假別', '天數', '原因', '狀態', '送出時間'],
   '設定': ['項目', '值', '說明']
@@ -14,7 +14,11 @@ var CONF_DEFAULT = [
   ['休息扣除分鐘', '60', '填 0 就是不扣休息'],
   ['計算加班費', '是', '是：平日加班前 2 小時 ×1.34、之後 ×1.67。否：全部照原時薪'],
   ['事假扣薪比例', '1', '月薪人員：每天扣 月薪÷30 × 這個比例'],
-  ['病假扣薪比例', '0.5', '月薪人員：每天扣 月薪÷30 × 這個比例']
+  ['病假扣薪比例', '0.5', '月薪人員：每天扣 月薪÷30 × 這個比例'],
+  ['LINE權杖', '', '要用 LINE 打卡才填：LINE 官方帳號 Messaging API 的 Channel access token'],
+  ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
+  ['LINE下班提醒幾點', '19', '到這個整點還沒打下班卡的人，用 LINE 提醒。留空就不提醒'],
+  ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 回覆裡附的連結']
 ];
 var LEAVE_TYPES = ['特休', '事假', '病假', '公假', '其他'];
 var RE_DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
@@ -27,7 +31,7 @@ function setup() {
   for (var name in HEAD) {
     var sh = ss.getSheetByName(name) || ss.insertSheet(name);
     sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setNumberFormat('@'); // 全部當文字，避免時間、PIN 被自動轉換
-    if (sh.getLastRow() === 0) sh.appendRow(HEAD[name]);
+    sh.getRange(1, 1, 1, HEAD[name].length).setValues([HEAD[name]]); // 標題列（舊版升級時補上新欄位）
     sh.setFrozenRows(1);
   }
   var conf = ss.getSheetByName('設定');
@@ -35,9 +39,12 @@ function setup() {
   rows_('設定').forEach(function (r) { have[r['項目']] = true; });
   CONF_DEFAULT.forEach(function (c) {
     if (have[c[0]]) return;
-    var v = c[0] === '管理員PIN' ? String(Math.floor(100000 + Math.random() * 900000)) : c[1];
+    var v = c[0] === '管理員PIN' ? String(Math.floor(100000 + Math.random() * 900000)) : c[0] === 'LINE網址密鑰' ? Utilities.getUuid().replace(/-/g, '') : c[1];
     conf.appendRow([c[0], v, c[2]]);
   });
+  // 每小時檢查一次要不要發 LINE 下班提醒
+  var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'lineRemind'; });
+  if (!has) ScriptApp.newTrigger('lineRemind').timeBased().everyHours(1).create();
 }
 
 // ===== 進入點 =====
@@ -49,7 +56,10 @@ function doPost(e) {
     var q = JSON.parse(e.postData.contents);
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
-    try { res = handle_(q); } finally { lock.releaseLock(); }
+    try {
+      if (q.events) { lineHook_(e, q); res = { ok: true }; }
+      else res = handle_(q);
+    } finally { lock.releaseLock(); }
   } catch (err) {
     res = { ok: false, msg: '系統錯誤：' + (err && err.message ? err.message : err) };
   }
@@ -291,5 +301,87 @@ function summarize_(month, emps, punches, leaves, conf, today) {
       base: Math.round(base), otPay: Math.round(otPay), deduct: Math.round(deduct), pay: Math.round(base + otPay - deduct),
       leave: lv, annualQuota: quota, annualUsed: annualUsed, annualLeft: quota - annualUsed, issues: issues
     };
+  });
+}
+
+// ===== LINE 打卡（官方帳號 Messaging API）=====
+// Apps Script 讀不到 LINE 的簽章標頭，所以改用 Webhook 網址上的密鑰（?k=…）確認來源
+function lineHook_(e, body) {
+  var conf = conf_();
+  var key = String(conf['LINE網址密鑰'] || '');
+  if (!key || !conf['LINE權杖'] || !e.parameter || e.parameter.k !== key) return;
+  body.events.forEach(function (ev) {
+    if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text' || !ev.source || !ev.source.userId) return;
+    var text;
+    try { text = lineText_(ev.source.userId, String(ev.message.text).trim(), ev.source.type === 'user', conf); }
+    catch (err) { text = '系統錯誤，這次沒有記錄：' + err.message; }
+    if (text) linePost_('reply', { replyToken: ev.replyToken, messages: [lineMsg_(text)] }, conf);
+  });
+}
+
+function lineText_(uid, t, direct, conf) {
+  var emps = activeEmps_();
+  var emp = emps.filter(function (x) { return x['LINE'] === uid; })[0];
+  var page = lineLink_(conf);
+  var m = t.match(/^綁定\s+(\S+)\s+(\S+)$/);
+  if (m) {
+    if (!direct) return '請在和官方帳號的一對一聊天裡綁定，不要在群組輸入 PIN';
+    var target = emps.filter(function (x) { return x['姓名'] === m[1] && x['PIN'] !== '' && x['PIN'] === m[2]; })[0];
+    if (!target) return '姓名或 PIN 不正確';
+    emps.forEach(function (x) { if (x['LINE'] === uid && x._row !== target._row) update_('員工', x._row, { 'LINE': '' }); });
+    update_('員工', target._row, { 'LINE': uid });
+    return target['姓名'] + ' 綁定完成。之後傳「上班」「下班」就能打卡，傳「本月」看工時與薪資試算。';
+  }
+  if (!emp) return direct ? '還沒綁定。請傳：綁定 姓名 PIN\n例如：綁定 小明 1234' : '';
+  var r;
+  if (/^(上班|上班打卡)$/.test(t)) r = punchIn_(emp);
+  else if (/^(下班|下班打卡)$/.test(t)) r = punchOut_(emp);
+  else if ((m = t.match(/^補下班\s*(\d{1,2})[:：](\d{2})$/))) {
+    var st0 = status_(emp), miss = st0.missing.sort(function (a, b) { return a['上班'] > b['上班'] ? 1 : -1; })[0];
+    if (!miss) return '沒有缺下班紀錄的日子';
+    var hhmm = ('0' + m[1]).slice(-2) + ':' + m[2];
+    r = fix_(emp, { id: miss['編號'], out: miss['日期'] + 'T' + hhmm, reason: 'LINE 補登下班' });
+    if (r.ok) r.msg = miss['日期'].slice(5) + ' 下班 ' + hhmm + ' 已送出補登，等主管核准';
+  }
+  else if (/^(本月|查詢|狀態)$/.test(t)) r = { ok: true, msg: '' };
+  else if (!direct) return ''; // 群組裡的一般聊天不回應
+  else return '可以傳：上班、下班、本月、補下班 17:30\n請假或其他補登請到打卡頁：\n' + page;
+  if (!r.ok) return emp['姓名'] + '：' + r.msg + (r.code === 'no_in' ? '\n' + page : '');
+  var st = status_(emp), s = st.sum, lines = [emp['姓名'] + (r.msg ? '：' + r.msg : ' ' + Number(st.month.slice(5)) + ' 月')];
+  if (!r.msg) {
+    lines.push('出勤 ' + s.days + ' 天，工時 ' + ((s.normMin + s.ot1Min + s.ot2Min) / 60).toFixed(1) + ' 小時');
+    lines.push('薪資試算 $' + s.pay + '（未含勞健保等）');
+    lines.push('特休剩 ' + s.annualLeft + ' 天');
+    lines.push(st.current ? '目前上班中（' + st.current['上班'].slice(11) + ' 起）' : '目前未上班');
+  }
+  st.missing.forEach(function (x) { lines.push('⚠ ' + x['日期'].slice(5) + ' 忘了打下班卡（上班 ' + x['上班'].slice(11) + '），請回覆「補下班 17:30」這樣的格式'); });
+  return lines.join('\n');
+}
+
+function lineLink_(conf) {
+  var u = String(conf['打卡頁網址'] || '');
+  try { u += '?api=' + encodeURIComponent(ScriptApp.getService().getUrl()); } catch (err) {}
+  return u;
+}
+function lineMsg_(text) {
+  var q = ['上班', '下班', '本月'].map(function (x) { return { type: 'action', action: { type: 'message', label: x, text: x } }; });
+  return { type: 'text', text: text.slice(0, 4900), quickReply: { items: q } };
+}
+function linePost_(kind, payload, conf) {
+  UrlFetchApp.fetch('https://api.line.me/v2/bot/message/' + kind, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + conf['LINE權杖'] }, payload: JSON.stringify(payload)
+  });
+}
+
+// 由每小時的觸發條件執行：到了設定的整點，提醒還沒打下班卡的人
+function lineRemind() {
+  var conf = conf_(), now = now_(), hour = String(conf['LINE下班提醒幾點'] || '').trim();
+  if (!conf['LINE權杖'] || hour === '' || Number(now.slice(11, 13)) !== Number(hour)) return;
+  var today = now.slice(0, 10), open = {};
+  rows_('打卡').forEach(function (r) { if (r['日期'] === today && r['上班'] && !r['下班'] && r['狀態'] !== '已駁回') open[r['姓名']] = r['上班'].slice(11); });
+  activeEmps_().forEach(function (emp) {
+    if (!emp['LINE'] || !open[emp['姓名']]) return;
+    linePost_('push', { to: emp['LINE'], messages: [lineMsg_(emp['姓名'] + '，你今天 ' + open[emp['姓名']] + ' 上班，還沒打下班卡。下班了請按「下班」；如果早就下班了，明天回覆「補下班 17:30」這樣的格式補登。')] }, conf);
   });
 }
