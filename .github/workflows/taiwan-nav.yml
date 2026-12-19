@@ -10,13 +10,21 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Mapbox 最新版需要 Xcode 26（iOS 26 SDK）
+    runs-on: macos-26
     timeout-minutes: 60
     defaults:
       run:
         working-directory: taiwan-nav
     steps:
       - uses: actions/checkout@v4
+
+      - name: 選用最新的 Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          latest=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
 
       - name: 安裝 XcodeGen
         run: brew install xcodegen
