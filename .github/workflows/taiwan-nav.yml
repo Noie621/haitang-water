@@ -1,0 +1,47 @@
+# 在 GitHub 的雲端 Mac 上編譯導航 App（只檢查能不能編譯成功，不簽章、不安裝）
+name: 導航 App 編譯檢查
+
+on:
+  push:
+    paths:
+      - "taiwan-nav/**"
+      - ".github/workflows/taiwan-nav.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: taiwan-nav
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安裝 XcodeGen
+        run: brew install xcodegen
+
+      - name: 產生 Xcode 專案
+        run: |
+          echo "MAPBOX_ACCESS_TOKEN = pk.placeholder" > Secrets.xcconfig
+          xcodegen
+
+      - name: 編譯（iPhone 模擬器）
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project TaiwanNav.xcodeproj \
+            -scheme TaiwanNav \
+            -destination 'generic/platform=iOS Simulator' \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*TaiwanNav/|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: 上傳編譯紀錄
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: taiwan-nav/build.log

@@ -12,6 +12,7 @@ targets:
   TaiwanNav:
     type: application
     platform: iOS
+    scheme: {}
     sources: [TaiwanNav]
     configFiles:
       Debug: Secrets.xcconfig
