@@ -37,7 +37,14 @@ jobs:
             -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee build.log | grep -E "error:|warning: .*TaiwanNav/|BUILD (SUCCEEDED|FAILED)" || true
-          grep -q "BUILD SUCCEEDED" build.log
+          if ! grep -q "BUILD SUCCEEDED" build.log; then
+            # 把錯誤寫成 GitHub 註記，方便用 API 讀取
+            grep -E "error:" build.log | sort -u | head -40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            tail -25 build.log | while IFS= read -r line; do echo "::warning::${line}"; done
+            exit 1
+          fi
 
       - name: 上傳編譯紀錄
         if: always()
