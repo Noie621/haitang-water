@@ -27,6 +27,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
     dependencies:
       - package: MapboxNavigation
+        product: MapboxDirections
+      - package: MapboxNavigation
         product: MapboxNavigationCore
       - package: MapboxNavigation
         product: MapboxNavigationUIKit

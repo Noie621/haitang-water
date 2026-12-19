@@ -65,7 +65,7 @@ struct ContentView: View {
         Task {
             defer { starting = false }
             do {
-                try await NavigationLauncher.shared.start(to: item.placemark.coordinate, cameras: cameras)
+                try await NavigationLauncher.shared.start(to: item.placemark.coordinate, name: item.name, cameras: cameras)
             } catch {
                 errorText = error.localizedDescription
             }
@@ -99,6 +99,7 @@ struct SettingsView: View {
     @AppStorage(CameraAlertEngine.toleranceKey) private var tolerance = 5
     @AppStorage(CameraAlertEngine.voiceKey) private var voice = true
     @AppStorage(SpeedCameraStore.customURLKey) private var customURL = ""
+    @AppStorage(NavigationLauncher.simulateKey) private var simulate = false
 
     var body: some View {
         NavigationView {
@@ -107,6 +108,12 @@ struct SettingsView: View {
                     Stepper("超過限速 \(tolerance) km/h 才警告", value: $tolerance, in: 0...20)
                     Toggle("測速語音提醒", isOn: $voice)
                 } header: { Text("超速提醒") }
+
+                Section {
+                    Toggle("模擬行駛", isOn: $simulate)
+                } header: { Text("測試") } footer: {
+                    Text("開啟後，導航時車子會自己沿著路線開，可以在家先看交流道的車道指引、聽測速提醒。改完要把 App 完全關掉再打開才生效。開車時請關閉。")
+                }
 
                 Section {
                     TextField("自訂 CSV 網址（留空＝警政署資料）", text: $customURL)

@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 import Combine
 import CoreLocation
+import MapboxDirections
 import MapboxNavigationCore
 import MapboxNavigationUIKit
 
@@ -15,7 +16,18 @@ import MapboxNavigationUIKit
 final class NavigationLauncher: NSObject, NavigationViewControllerDelegate {
     static let shared = NavigationLauncher()
 
-    private let provider = MapboxNavigationProvider(coreConfig: .init())
+    static let simulateKey = "simulateDriving"
+
+    /// 整個 App 只能有一個 MapboxNavigationProvider，第一次導航時才建立。
+    /// 「模擬行駛」在建立時決定，所以改了設定要重開 App 才生效。
+    private lazy var provider: MapboxNavigationProvider = {
+        let simulate = UserDefaults.standard.bool(forKey: Self.simulateKey)
+        let start = LocationService.shared.location ?? CLLocation(latitude: 25.0478, longitude: 121.5170)
+        return MapboxNavigationProvider(coreConfig: .init(
+            locationSource: simulate ? .simulation(initialLocation: start) : .live,
+            locale: Locale(identifier: "zh-Hant-TW")   // 語音、畫面文字用台灣中文
+        ))
+    }()
     private var engine: CameraAlertEngine?
     private var subscriptions = Set<AnyCancellable>()
 
@@ -29,13 +41,16 @@ final class NavigationLauncher: NSObject, NavigationViewControllerDelegate {
         }
     }
 
-    func start(to destination: CLLocationCoordinate2D, cameras: SpeedCameraStore) async throws {
+    func start(to destination: CLLocationCoordinate2D, name: String?, cameras: SpeedCameraStore) async throws {
         guard let origin = LocationService.shared.location?.coordinate else { throw LaunchError.noLocation }
         let mapboxNavigation = provider.mapboxNavigation
 
-        let options = NavigationRouteOptions(coordinates: [origin, destination])
-        options.locale = Locale(identifier: "zh-Hant")   // 中文轉彎指示
-        options.distanceMeasurementSystem = .metric
+        // 中文（台灣）轉彎指示、公里制
+        let options = NavigationRouteOptions(
+            waypoints: [Waypoint(coordinate: origin), Waypoint(coordinate: destination, name: name)],
+            locale: Locale(identifier: "zh-Hant-TW"),
+            distanceUnit: .kilometer
+        )
 
         let request = mapboxNavigation.routingProvider().calculateRoutes(options: options)
         let routes: NavigationRoutes
@@ -52,6 +67,7 @@ final class NavigationLauncher: NSObject, NavigationViewControllerDelegate {
         let navVC = NavigationViewController(navigationRoutes: routes, navigationOptions: navOptions)
         navVC.modalPresentationStyle = .fullScreen
         navVC.delegate = self
+        navVC.routeLineTracksTraversal = true   // 走過的路線變透明
 
         attachHUD(to: navVC, cameras: cameras)
 
@@ -95,7 +111,8 @@ final class NavigationLauncher: NSObject, NavigationViewControllerDelegate {
         engine = nil
         LocationService.shared.setBackgroundUpdates(false)
         UIApplication.shared.isIdleTimerDisabled = false
-        navigationViewController.dismiss(animated: true)
+        // 按「結束」時要自己關畫面；到達目的地時 Mapbox 已經自己關了，不用再關
+        if canceled { navigationViewController.dismiss(animated: true) }
     }
 
     // MARK: -
