@@ -23,7 +23,8 @@ var CONF_DEFAULT = [
   ['班表預設時間', '9:00-16:30', '班表格子只畫 ◎（上班）沒寫時間時，用這個時間來提醒打卡'],
   ['LINE權杖', '', '要用 LINE 打卡才填：LINE 官方帳號 Messaging API 的 Channel access token'],
   ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
-  ['LINE下班提醒幾點', '19', '當天沒排班的人：到這個整點還沒打下班卡就用 LINE 提醒。留空就不提醒。有排班的人照班表時間提醒'],
+  ['LINE下班提醒幾點', '16:35', '當天沒排班卻有打上班卡的人：到這個時間還沒打下班卡就用 LINE 提醒補打卡（可寫 16:35 或 19）。留空就不提醒'],
+  ['下班後幾分鐘提醒', '5', '有排班的人：班表下班時間過幾分鐘還沒打下班卡，就用 LINE 提醒補打卡（16:30 下班、填 5 → 16:35 提醒）'],
   ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 回覆裡附的連結']
 ];
 // 假別預設值（依勞基法、勞工請假規則、性別平等工作法）。安裝後在「假別」分頁可以改給薪比例和上限
@@ -80,9 +81,9 @@ function setup() {
     var v = c[0] === '管理員PIN' ? String(Math.floor(100000 + Math.random() * 900000)) : c[0] === 'LINE網址密鑰' ? Utilities.getUuid().replace(/-/g, '') : c[1];
     append_('設定', { '項目': c[0], '值': v, '說明': c[2] }); // 用 append_ 寫成純文字：appendRow 會把 17:00 轉成時間，讀不回來
   });
-  // 每 10 分鐘檢查一次要不要發 LINE 打卡提醒
+  // 每 5 分鐘檢查一次要不要發 LINE 打卡提醒
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'lineRemind') ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger('lineRemind').timeBased().everyMinutes(10).create();
+  ScriptApp.newTrigger('lineRemind').timeBased().everyMinutes(5).create();
   var m = now_().slice(0, 7);
   makeSched_(m); makeSched_(nextMonth_(m));
 }
@@ -765,7 +766,7 @@ function lineText_(uid, t, direct, conf) {
   if (/^(上班|上班打卡)$/.test(t)) r = punchIn_(emp);
   else if (/^(下班|下班打卡)$/.test(t)) r = punchOut_(emp);
   else if ((m = t.match(/^補下班\s*(\d{1,2})[:：](\d{2})$/))) {
-    var st0 = status_(emp), miss = st0.missing.sort(function (a, b) { return a['上班'] > b['上班'] ? 1 : -1; })[0];
+    var st0 = status_(emp), miss = st0.missing.concat(st0.current ? [st0.current] : []).sort(function (a, b) { return a['上班'] > b['上班'] ? 1 : -1; })[0];
     if (!miss) return '沒有缺下班紀錄的日子';
     var hhmm = ('0' + m[1]).slice(-2) + ':' + m[2];
     r = fix_(emp, { id: miss['編號'], out: miss['日期'] + 'T' + hhmm, reason: 'LINE 補登下班' });
@@ -818,12 +819,15 @@ function linePost_(kind, payload, conf) {
   });
 }
 
-// 由每 10 分鐘的觸發條件執行。有排班：上班時間過 10 分鐘還沒打卡、下班時間過 30 分鐘還沒打下班卡，各提醒一次
+// 由每 5 分鐘的觸發條件執行。有排班：上班時間過 10 分鐘還沒打卡、下班時間過「下班後幾分鐘提醒」還沒打下班卡，各提醒一次
 function lineRemind() {
   var conf = conf_();
   if (!conf['LINE權杖']) return;
   var now = now_(), today = now.slice(0, 10), nowMin = Number(now.slice(11, 13)) * 60 + Number(now.slice(14, 16));
-  var hour = String(conf['LINE下班提醒幾點'] || '').trim();
+  var hm = String(conf['LINE下班提醒幾點'] || '').trim().match(/^(\d{1,2})(?:[:：](\d{2}))?$/);
+  var outAt = hm ? Number(hm[1]) * 60 + Number(hm[2] || 0) : -1; // 沒排班的人幾點提醒（分鐘），-1 表示不提醒
+  var grace = String(conf['下班後幾分鐘提醒'] || '').trim();
+  grace = /^\d+$/.test(grace) ? Number(grace) : 5;
   var props = PropertiesService.getScriptProperties(), log;
   try { log = JSON.parse(props.getProperty('remind') || '{}'); } catch (err) { log = {}; }
   if (log.date !== today) log = { date: today, sent: {} };
@@ -839,8 +843,8 @@ function lineRemind() {
     if (!emp['LINE']) return;
     if (sh && !any[n] && !off[n] && nowMin >= sh.a + 10 && nowMin < sh.b) {
       key = n + '|in'; text = n + '，你今天排 ' + sh['in'] + ' 上班，還沒打上班卡。已經到了請按「上班」；如果早就開始工作了，請到打卡頁補登上班時間：\n' + lineLink_(conf);
-    } else if (open[n] && (sh ? nowMin >= sh.b + 30 : (hour !== '' && nowMin >= Number(hour) * 60))) {
-      key = n + '|out'; text = n + '，你今天 ' + open[n] + ' 上班，還沒打下班卡。下班了請按「下班」；如果早就下班了，明天回覆「補下班 16:30」這樣的格式補登。';
+    } else if (open[n] && (sh ? nowMin >= sh.b + grace : (outAt >= 0 && nowMin >= outAt))) {
+      key = n + '|out'; text = n + '，你今天 ' + open[n] + ' 上班，還沒打下班卡，請補打卡：\n・已經下班了：回覆「補下班 ' + (sh ? sh.out : '16:30') + '」（填實際下班時間），主管核准後算數\n・現在才要下班：直接按「下班」\n還在加班就先不用理會，下班時記得按「下班」。';
     }
     if (!key || log.sent[key]) return;
     linePost_('push', { to: emp['LINE'], messages: [lineMsg_(text)] }, conf);
