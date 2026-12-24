@@ -25,7 +25,7 @@ var CONF_DEFAULT = [
   ['LINE網址密鑰', '', '自動產生，接在 Webhook 網址後面（?k=…），不要外流'],
   ['LINE下班提醒幾點', '16:35', '當天沒排班卻有打上班卡的人：到這個時間還沒打下班卡就用 LINE 提醒補打卡（可寫 16:35 或 19）。留空就不提醒'],
   ['下班後幾分鐘提醒', '5', '有排班的人：班表下班時間過幾分鐘還沒打下班卡，就用 LINE 提醒補打卡（16:30 下班、填 5 → 16:35 提醒）'],
-  ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 回覆裡附的連結']
+  ['打卡頁網址', 'https://noie621.github.io/haitang-water/punch.html', 'LINE 訊息裡附的連結。請貼主管入口「複製員工打卡連結」複製到的完整網址（含 ?api=…）']
 ];
 // 假別預設值（依勞基法、勞工請假規則、性別平等工作法）。安裝後在「假別」分頁可以改給薪比例和上限
 var LEAVE_DEFAULT = [
@@ -803,10 +803,9 @@ function lineText_(uid, t, direct, conf) {
   return lines.join('\n');
 }
 
+// 只用「設定」填的完整連結。不要用 ScriptApp.getService().getUrl()：在定時觸發裡會回傳錯的網址，員工點了手機就會存到錯的後端
 function lineLink_(conf) {
-  var u = String(conf['打卡頁網址'] || '');
-  try { u += '?api=' + encodeURIComponent(ScriptApp.getService().getUrl()); } catch (err) {}
-  return u;
+  return String(conf['打卡頁網址'] || '').trim().replace(/#$/, '');
 }
 function lineMsg_(text) {
   var q = ['上班', '下班', '本月', '班表'].map(function (x) { return { type: 'action', action: { type: 'message', label: x, text: x } }; });
