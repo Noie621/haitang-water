@@ -13,7 +13,7 @@ var HEAD = {
   '假別': ['假別', '給薪比例', '每年上限天數', '說明']
 };
 var CONF_DEFAULT = [
-  ['管理員PIN', '', '主管查看月結、核准補登用。請改成自己的號碼'],
+  ['管理員PIN', '', '總管理員備用。請用試算表選單「打卡 → 設定總管理員 PIN」設定，不要直接打在格子裡'],
   ['加班起算時間', '17:00', '這個時間以後的工時算加班（例如 17:00）。留空就改用「每日正常工時」'],
   ['每日正常工時', '8', '「加班起算時間」留空時才用：單日工時超過這個時數算加班'],
   ['休息扣除門檻小時', '6', '單日工時超過這個時數才扣休息時間'],
@@ -78,7 +78,7 @@ function setup() {
   rows_('設定').forEach(function (r) { have[r['項目']] = true; });
   CONF_DEFAULT.forEach(function (c) {
     if (have[c[0]]) return;
-    var v = c[0] === '管理員PIN' ? String(Math.floor(100000 + Math.random() * 900000)) : c[0] === 'LINE網址密鑰' ? Utilities.getUuid().replace(/-/g, '') : c[1];
+    var v = c[0] === 'LINE網址密鑰' ? Utilities.getUuid().replace(/-/g, '') : c[1];
     append_('設定', { '項目': c[0], '值': v, '說明': c[2] }); // 用 append_ 寫成純文字：appendRow 會把 17:00 轉成時間，讀不回來
   });
   // 每 5 分鐘檢查一次要不要發 LINE 打卡提醒
@@ -90,9 +90,101 @@ function setup() {
 
 // 打開試算表時，選單多一個「打卡」
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('打卡').addItem('建立下個月班表', 'menuNextSched').addToUi();
+  SpreadsheetApp.getUi().createMenu('打卡').addItem('建立下個月班表', 'menuNextSched').addSeparator()
+    .addItem('設定員工 PIN', 'menuPinEmp').addItem('設定主管 PIN', 'menuPinAdmin').addItem('設定總管理員 PIN', 'menuPinBoss').addToUi();
 }
 function menuNextSched() { makeSched_(nextMonth_(now_().slice(0, 7))); }
+
+// ===== PIN：試算表只存加密後的亂碼，看不回原本的號碼 =====
+// 金鑰放在指令碼屬性 pinKey，由「已部署的網頁版」第一次收到請求時產生（doPost）。
+// 還沒有金鑰就不加密：onEdit 和定時觸發跑的是剛存檔的程式，若搶在部署前加密，舊的網頁版會認不得 PIN、全員登不進去
+var RE_SEAL = /^已加密:([0-9a-f]{16}):[\w-]+=*$/;
+var PIN_TRIES = 5, PIN_LOCK_SEC = 600;
+var LOCK_MSG = 'PIN 輸錯太多次，請 10 分鐘後再試';
+function pinKey_(create) {
+  var props = PropertiesService.getScriptProperties(), k = props.getProperty('pinKey');
+  if (!k && create) { k = Utilities.getUuid() + Utilities.getUuid(); props.setProperty('pinKey', k); }
+  return k || '';
+}
+function seal_(pin, key, salt) {
+  salt = salt || Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  return '已加密:' + salt + ':' + Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(salt + ':' + pin, key, Utilities.Charset.UTF_8));
+}
+function pinOk_(stored, pin) {
+  stored = String(stored || ''); pin = String(pin || '').trim();
+  if (!stored || !pin) return false;
+  var m = stored.match(RE_SEAL);
+  if (!m) return stored === pin; // 還沒加密的舊資料
+  var key = pinKey_();
+  return !!key && seal_(pin, key, m[1]) === stored;
+}
+// 把還是明碼的 PIN 換成亂碼
+function sealPins_() {
+  var key = pinKey_();
+  if (!key) return;
+  ['員工', '管理員'].forEach(function (name) {
+    rowsIf_(name).forEach(function (r) { if (r['PIN'] && !RE_SEAL.test(r['PIN'])) update_(name, r._row, { 'PIN': seal_(r['PIN'], key) }); });
+  });
+  rowsIf_('設定').forEach(function (r) { if (r['項目'] === '管理員PIN' && r['值'] && !RE_SEAL.test(r['值'])) update_('設定', r._row, { '值': seal_(r['值'], key) }); });
+}
+// 有人直接把 PIN 打進格子時，馬上換成亂碼（但試算表的編輯記錄仍會留下打進去的號碼，所以要用選單設定）
+function onEdit(e) {
+  if (e && e.range && /^(員工|管理員|設定)$/.test(e.range.getSheet().getName())) sealPins_();
+}
+// 輸錯太多次先鎖住。who：員工姓名；主管一律用 '*主管'（主管登入時只有 PIN，分不出是誰）
+function pinLocked_(who) { return Number(CacheService.getScriptCache().get('pin|' + who) || 0) >= PIN_TRIES; }
+function pinFail_(who) {
+  var c = CacheService.getScriptCache(), n = Number(c.get('pin|' + who) || 0) + 1;
+  c.put('pin|' + who, String(n), PIN_LOCK_SEC);
+  return n >= PIN_TRIES;
+}
+function pinClear_(who) { CacheService.getScriptCache().remove('pin|' + who); }
+// 主管 PIN 有變動（被改、新增主管）就用 LINE 通知。也通知「上次記錄的」主管 LINE，免得有人改 PIN 時順便把 LINE 欄換掉
+function pinWatch_(conf) {
+  if (!pinKey_()) return;
+  var props = PropertiesService.getScriptProperties(), old = null, cur = { pin: {}, line: [] };
+  try { old = JSON.parse(props.getProperty('pinWatch') || 'null'); } catch (err) {}
+  activeAdmins_().forEach(function (a) { if (a['PIN']) cur.pin[a['姓名']] = a['PIN']; if (a['LINE']) cur.line.push(a['LINE']); });
+  if (conf['管理員PIN']) cur.pin['總管理員'] = conf['管理員PIN'];
+  if (old && JSON.stringify(old) === JSON.stringify(cur)) return;
+  props.setProperty('pinWatch', JSON.stringify(cur));
+  if (!old || !conf['LINE權杖']) return; // 第一次只記錄，不通知
+  var names = Object.keys(cur.pin).filter(function (n) { return old.pin[n] !== cur.pin[n]; });
+  if (!names.length) return;
+  var to = old.line.concat(cur.line).filter(function (x, i, l) { return l.indexOf(x) === i; });
+  to.forEach(function (id) {
+    linePost_('push', { to: id, messages: [lineMsg_('主管 PIN 有變動：' + names.join('、') + '\n如果不是你們改的，請馬上到試算表選單「打卡」重新設定 PIN，並檢查「管理員」分頁。')] }, conf);
+  });
+}
+function menuPinEmp() { menuPin_('員工'); }
+function menuPinAdmin() { menuPin_('管理員'); }
+function menuPinBoss() { menuPin_('設定'); }
+function menuPin_(sheet) {
+  var ui = SpreadsheetApp.getUi(), key = pinKey_(), row, who = '總管理員';
+  if (!key) return ui.alert('新版還沒開始使用。請先部署新版本，再打開一次打卡頁，然後回來設定。');
+  var ask = function (title, msg) { var r = ui.prompt(title, msg, ui.ButtonSet.OK_CANCEL); return r.getSelectedButton() === ui.Button.OK ? r.getResponseText().trim() : null; };
+  if (sheet === '設定') row = rows_('設定').filter(function (r) { return r['項目'] === '管理員PIN'; })[0];
+  else {
+    var list = rows_(sheet).filter(function (r) { return r['姓名'] && !r['停用']; });
+    who = ask('設定' + (sheet === '員工' ? '員工' : '主管') + ' PIN', '要設定誰的 PIN？請輸入姓名：\n' + list.map(function (r) { return r['姓名']; }).join('、'));
+    if (who === null) return;
+    row = list.filter(function (r) { return r['姓名'] === who; })[0];
+  }
+  if (!row) return ui.alert('找不到「' + who + '」，請先在「' + sheet + '」分頁新增。');
+  var min = sheet === '員工' ? 4 : 6;
+  var pin = ask(who + ' 的新 PIN', '請輸入 ' + min + '～12 位數字（建議 6 位以上）。存檔後就看不到了，請自己記好：');
+  if (pin === null) return;
+  if (!/^\d+$/.test(pin) || pin.length < min || pin.length > 12) return ui.alert('沒有存檔：PIN 要是 ' + min + '～12 位數字。');
+  if (/^(\d)\1+$/.test(pin) || '01234567890123'.indexOf(pin) >= 0 || '98765432109876'.indexOf(pin) >= 0) return ui.alert('沒有存檔：不要用同一個數字或連號，太容易被猜到。');
+  if (sheet !== '員工') { // 主管只靠 PIN 分辨是誰，不能重複
+    var dup = activeAdmins_().some(function (a) { return !(sheet === '管理員' && a._row === row._row) && pinOk_(a['PIN'], pin); }) || (sheet !== '設定' && pinOk_(conf_()['管理員PIN'], pin));
+    if (dup) return ui.alert('沒有存檔：這組號碼不能用，請換一組。');
+  }
+  var o = {}; o[sheet === '設定' ? '值' : 'PIN'] = seal_(pin, key);
+  update_(sheet, row._row, o);
+  pinClear_(sheet === '員工' ? who : '*主管');
+  ui.alert(who + ' 的 PIN 已更新，馬上生效。');
+}
 
 // ===== 班表：每月一個分頁「班表 2026-12」，第一欄姓名、第一列是 1～31 日，格子填 9-18 或 09:00-17:30，空白或「休」是沒班 =====
 function nextMonth_(m) { var y = Number(m.slice(0, 4)), n = Number(m.slice(5)) + 1; if (n > 12) { n = 1; y++; } return y + '-' + ('0' + n).slice(-2); }
@@ -194,6 +286,7 @@ function doPost(e) {
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
+      pinKey_(true); // 新版網頁真的上線了，才開始加密
       if (q.events) { lineHook_(e, q); res = { ok: true }; }
       else res = handle_(q);
     } finally { lock.releaseLock(); }
@@ -209,8 +302,10 @@ function handle_(q) {
   var a = q.action;
   if (a === 'names') return { ok: true, names: activeEmps_().map(function (e) { return e['姓名']; }) };
   if (a.indexOf('admin_') === 0) {
+    if (pinLocked_('*主管')) return { ok: false, code: 'auth', msg: LOCK_MSG };
     var adm = adminAuth_(q.adminPin);
-    if (!adm) return { ok: false, code: 'auth', msg: '管理員 PIN 不正確' };
+    if (!adm) return { ok: false, code: 'auth', msg: String(q.adminPin || '').trim() && pinFail_('*主管') ? LOCK_MSG : '管理員 PIN 不正確' };
+    pinClear_('*主管');
     q._admin = adm['姓名'];
     if (a === 'admin_month') return adminMonth_(q);
     if (a === 'admin_review') return adminReview_(q);
@@ -220,7 +315,8 @@ function handle_(q) {
     if (a === 'admin_adjust') return adminFix_(q, adminAdjust_);
     return { ok: false, msg: '不認得的動作' };
   }
-  var emp = activeEmps_().filter(function (e) { return e['姓名'] === String(q.name || '') && e['PIN'] !== '' && e['PIN'] === String(q.pin || ''); })[0];
+  var au = empAuth_(q.name, q.pin), emp = au.emp;
+  if (au.locked) return { ok: false, code: 'locked', msg: LOCK_MSG }; // 不回 auth：手機收到 auth 會把記住的 PIN 刪掉
   if (!emp) return { ok: false, code: 'auth', msg: '姓名或 PIN 不正確' };
   var r;
   if (a === 'status') r = { ok: true };
@@ -469,13 +565,19 @@ function adminRows_() {
   return sh ? rows_('管理員') : [];
 }
 function activeAdmins_() { return adminRows_().filter(function (a) { return a['姓名'] && !a['停用']; }); }
+function empAuth_(name, pin) {
+  var e = activeEmps_().filter(function (x) { return x['姓名'] === String(name || ''); })[0];
+  if (!e) return {};
+  if (pinLocked_(e['姓名'])) return { locked: true };
+  if (pinOk_(e['PIN'], pin)) { pinClear_(e['姓名']); return { emp: e }; }
+  return String(pin || '').trim() && pinFail_(e['姓名']) ? { locked: true } : {};
+}
 function adminAuth_(pin) {
   pin = String(pin || '').trim();
   if (!pin) return null;
-  var a = activeAdmins_().filter(function (x) { return x['PIN'] !== '' && x['PIN'] === pin; })[0];
+  var a = activeAdmins_().filter(function (x) { return pinOk_(x['PIN'], pin); })[0];
   if (a) return a;
-  var p = String(conf_()['管理員PIN'] || '');
-  return p && pin === p ? { '姓名': '總管理員' } : null;
+  return pinOk_(conf_()['管理員PIN'], pin) ? { '姓名': '總管理員' } : null;
 }
 // 有人送出補登或請假時，通知已綁定 LINE 的主管。發不出去不影響員工送出
 function notifyAdmins_(text) {
@@ -741,7 +843,10 @@ function lineText_(uid, t, direct, conf) {
   var ma = t.match(/^綁定主管\s+(\S+)\s+(\S+)$/);
   if (ma) {
     if (!direct) return '請在和官方帳號的一對一聊天裡綁定，不要在群組輸入 PIN';
-    var ta = adms.filter(function (x) { return x['姓名'] === ma[1] && x['PIN'] !== '' && x['PIN'] === ma[2]; })[0];
+    if (pinLocked_('*主管')) return LOCK_MSG;
+    var ta = adms.filter(function (x) { return x['姓名'] === ma[1] && pinOk_(x['PIN'], ma[2]); })[0];
+    if (ta) pinClear_('*主管');
+    else if (pinFail_('*主管')) return LOCK_MSG;
     if (!ta) return '主管姓名或 PIN 不正確（請先在試算表「管理員」分頁新增）';
     adminRows_().forEach(function (x) { if (x['LINE'] === uid && x._row !== ta._row) update_('管理員', x._row, { 'LINE': '' }); });
     update_('管理員', ta._row, { 'LINE': uid });
@@ -754,7 +859,8 @@ function lineText_(uid, t, direct, conf) {
   var m = t.match(/^綁定\s+(\S+)\s+(\S+)$/);
   if (m) {
     if (!direct) return '請在和官方帳號的一對一聊天裡綁定，不要在群組輸入 PIN';
-    var target = emps.filter(function (x) { return x['姓名'] === m[1] && x['PIN'] !== '' && x['PIN'] === m[2]; })[0];
+    var au = empAuth_(m[1], m[2]), target = au.emp;
+    if (au.locked) return LOCK_MSG;
     if (!target) return '姓名或 PIN 不正確';
     emps.forEach(function (x) { if (x['LINE'] === uid && x._row !== target._row) update_('員工', x._row, { 'LINE': '' }); });
     update_('員工', target._row, { 'LINE': uid });
@@ -820,6 +926,7 @@ function linePost_(kind, payload, conf) {
 
 // 由每 5 分鐘的觸發條件執行。有排班：上班時間過 10 分鐘還沒打卡、下班時間過「下班後幾分鐘提醒」還沒打下班卡，各提醒一次
 function lineRemind() {
+  try { sealPins_(); pinWatch_(conf_()); } catch (err) { console.error(err); } // 出錯也不影響打卡提醒
   var conf = conf_();
   if (!conf['LINE權杖']) return;
   var now = now_(), today = now.slice(0, 10), nowMin = Number(now.slice(11, 13)) * 60 + Number(now.slice(14, 16));
